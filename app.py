@@ -64,9 +64,17 @@ st.set_page_config(
 # Initialize session state
 if 'db' not in st.session_state:
     try:
+        from importlib import reload
+        import src.prediction_database
+        reload(src.prediction_database)
+        from src.prediction_database import PredictionDatabase
         st.session_state.db = PredictionDatabase()
+        print("[app.py] Database initialized successfully")
     except Exception as e:
         st.error(f"❌ Database initialization error: {str(e)}")
+        print(f"[app.py] Database init error: {str(e)}")
+        import traceback
+        traceback.print_exc()
         st.session_state.db = None
 
 if 'user_id' not in st.session_state:
