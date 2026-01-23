@@ -1,4 +1,4 @@
-"""Streamlit web app for S&P 500 predictions"""
+"""Streamlit web app for S&P 500 predictions with user accounts"""
 
 import streamlit as st
 import sys
@@ -61,27 +61,73 @@ st.set_page_config(
     initial_sidebar_state="collapsed"
 )
 
-# Title
-st.title("📈 S&P 500 Market Predictor")
-st.write("AI-powered prediction for tomorrow's S&P 500 movement")
-
 # Initialize session state
+if 'db' not in st.session_state:
+    st.session_state.db = PredictionDatabase()
+
+if 'user_id' not in st.session_state:
+    st.session_state.user_id = None
+    st.session_state.username = None
+
 if 'predictor' not in st.session_state:
     st.session_state.predictor = None
     st.session_state.data = None
     st.session_state.feature_engineer = None
-    st.session_state.db = PredictionDatabase()
-else:
-    if st.session_state.db is None:
-        st.session_state.db = PredictionDatabase()
 
-# Sidebar for options
-with st.sidebar:
-    st.header("⚙️ Options")
-    option = st.radio(
-        "Choose action:",
-        ["Make Prediction", "My Predictions", "AI Model", "Train New Model"]
-    )
+
+# Login/Register page
+def show_login_page():
+    """Show login and registration page"""
+    st.title("📈 S&P 500 Market Predictor")
+    st.write("AI-powered predictions • Multi-player competition • Track your streak")
+    
+    col1, col2 = st.columns(2)
+    
+    with col1:
+        st.subheader("🔐 Login")
+        login_username = st.text_input("Username", key="login_user")
+        login_password = st.text_input("Password", type="password", key="login_pass")
+        
+        if st.button("Login", use_container_width=True):
+            user_id = st.session_state.db.verify_user(login_username, login_password)
+            if user_id:
+                st.session_state.user_id = user_id
+                st.session_state.username = login_username
+                st.success("✅ Logged in successfully!")
+                st.rerun()
+            else:
+                st.error("❌ Invalid username or password")
+    
+    with col2:
+        st.subheader("✨ Register")
+        reg_username = st.text_input("Choose Username", key="reg_user")
+        reg_password = st.text_input("Choose Password", type="password", key="reg_pass")
+        invite_code = st.text_input("Invite Code (optional)", key="invite", help="Enter an invite code if you were invited to join")
+        
+        if st.button("Register", use_container_width=True):
+            # Validate invite code if provided
+            if invite_code and not st.session_state.db.validate_invite_code(invite_code):
+                st.error("❌ Invalid or expired invite code")
+            elif not reg_username or not reg_password:
+                st.error("❌ Username and password required")
+            elif len(reg_username) < 3:
+                st.error("❌ Username must be at least 3 characters")
+            else:
+                user_id = st.session_state.db.create_user(reg_username, reg_password)
+                if user_id:
+                    if invite_code:
+                        st.session_state.db.use_invite_code(invite_code)
+                    st.session_state.user_id = user_id
+                    st.session_state.username = reg_username
+                    st.success("✅ Account created! Logging in...")
+                    st.rerun()
+                else:
+                    st.error("❌ Username already exists")
+    
+    st.divider()
+    st.info("🎯 **How it works**: Make daily predictions of S&P 500 movement (UP/DOWN), track your accuracy, and compete on the leaderboard!")
+
+
 
 # Load models
 @st.cache_resource
@@ -94,7 +140,7 @@ def load_models():
         # If no local data, fetch fresh data
         if data is None or len(data) < 50:
             st.info("📊 Fetching fresh market data...")
-            data = data_fetcher.fetch_data(days_back=1000)  # Get more days for stability
+            data = data_fetcher.fetch_data(days_back=1000)
             if data is None or len(data) < 50:
                 st.error("❌ Unable to fetch sufficient market data. Please try again later.")
                 return None, None, None
@@ -150,300 +196,346 @@ def load_models():
         st.error(f"❌ Error loading models: {str(e)}")
         return None, None, None
 
-if option == "Make Prediction":
-    st.header("🎯 Make Your Prediction")
+
+# Main app
+def show_main_app():
+    """Show main application"""
+    st.title(f"📈 S&P 500 Market Predictor")
+    st.write(f"Welcome, **{st.session_state.username}**!")
     
-    # Get today and tomorrow dates
-    today = datetime.now().strftime("%Y-%m-%d")
-    tomorrow = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
-    
-    # Check if market is open (Monday-Friday)
-    market_open_time = datetime.now().replace(hour=8, minute=30, second=0, microsecond=0)
-    
-    # Check if already made prediction today
-    existing_pred = st.session_state.db.get_prediction_by_market_date(tomorrow)
-    
-    if existing_pred:
-        st.warning("⚠️ You've already made a prediction for tomorrow!")
-        pred_id, pred_date, market_date, pred, confidence, notes, actual, is_correct, created = existing_pred
+    # Sidebar with navigation and logout
+    with st.sidebar:
+        st.header(f"👤 {st.session_state.username}")
         
+        option = st.radio(
+            "Navigation",
+            ["Make Prediction", "My Predictions", "Leaderboard", "AI Model", "Invite Friends", "Train New Model", "Logout"]
+        )
+        
+        if option == "Logout":
+            st.session_state.user_id = None
+            st.session_state.username = None
+            st.success("Logged out!")
+            st.rerun()
+    
+    # Get user stats
+    stats = st.session_state.db.get_user_stats(st.session_state.user_id)
+    
+    if option == "Make Prediction":
+        st.header("🎯 Make Your Prediction")
+        
+        today = datetime.now().strftime("%Y-%m-%d")
+        tomorrow = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
+        
+        # Check if already made prediction today
+        existing_pred = st.session_state.db.get_prediction_by_market_date(st.session_state.user_id, tomorrow)
+        
+        if existing_pred:
+            st.warning("⚠️ You've already made a prediction for tomorrow!")
+            pred_id, user_id, market_date, pred, confidence, notes, actual, is_correct, created = existing_pred
+            
+            col1, col2 = st.columns(2)
+            with col1:
+                st.metric("Your Prediction", f"📊 {pred}")
+            with col2:
+                st.metric("Your Confidence", f"{confidence}%")
+            
+            if notes:
+                st.info(f"📝 Notes: {notes}")
+            
+            if actual:
+                st.subheader("✅ Result")
+                col1, col2, col3 = st.columns(3)
+                with col1:
+                    st.metric("Actual Result", f"📈 {actual}")
+                with col2:
+                    status = "✅ CORRECT!" if is_correct else "❌ INCORRECT"
+                    st.metric("Status", status)
+                with col3:
+                    st.metric("Streak", f"🔥 {stats['streak']}")
+            else:
+                st.info("⏳ Waiting for market close (3 PM) to determine result...")
+        
+        else:
+            st.write(f"Make your prediction for **{tomorrow}** market movement")
+            st.write("You have until **8:30 AM tomorrow** to make your prediction")
+            st.write("Result will be determined at **3:00 PM tomorrow**")
+            
+            st.divider()
+            
+            # Prediction form
+            col1, col2 = st.columns(2)
+            
+            with col1:
+                prediction = st.radio(
+                    "🔮 Will the market be UP or DOWN?",
+                    ["UP", "DOWN"],
+                    horizontal=True
+                )
+            
+            with col2:
+                confidence = st.slider("📊 Your confidence level:", 1, 100, 50)
+            
+            notes = st.text_area("📝 Optional notes:", max_chars=200)
+            
+            if st.button("✅ Submit Prediction", use_container_width=True):
+                try:
+                    pred_id = st.session_state.db.add_prediction(
+                        user_id=st.session_state.user_id,
+                        market_date=tomorrow,
+                        user_prediction=prediction,
+                        confidence=confidence,
+                        notes=notes
+                    )
+                    st.success(f"✅ Prediction saved!")
+                    st.balloons()
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"Error saving prediction: {e}")
+    
+    elif option == "My Predictions":
+        st.header("📊 My Predictions & Streak")
+        
+        # Display stats
         col1, col2 = st.columns(2)
         with col1:
-            st.metric("Your Prediction", f"📊 {pred}")
+            st.metric("🔥 Current Streak", stats['streak'])
+            st.metric("✅ Correct", stats['correct'])
+        
         with col2:
-            st.metric("Your Confidence", f"{confidence}%")
+            st.metric("❌ Incorrect", stats['incorrect'])
+            st.metric("📊 Total", stats['total'])
         
-        if notes:
-            st.info(f"📝 Notes: {notes}")
-        
-        if actual:
-            st.subheader("✅ Result")
-            col1, col2, col3 = st.columns(3)
-            with col1:
-                st.metric("Actual Result", f"📈 {actual}")
-            with col2:
-                status = "✅ CORRECT!" if is_correct else "❌ INCORRECT"
-                st.metric("Status", status)
-            with col3:
-                st.metric("Streak", f"🔥 {st.session_state.db.get_streak()}")
-        else:
-            st.info("⏳ Waiting for market close (3 PM) to determine result...")
-    
-    else:
-        st.write(f"Make your prediction for **{tomorrow}** market movement")
-        st.write("You have until **8:30 AM tomorrow** to make your prediction")
-        st.write("Result will be determined at **3:00 PM tomorrow**")
+        col_accuracy = st.columns(1)[0]
+        with col_accuracy:
+            st.metric("🎯 Accuracy", f"{stats['accuracy']:.1f}%")
         
         st.divider()
         
-        # Prediction form
-        col1, col2 = st.columns(2)
+        # Get user predictions
+        all_preds = st.session_state.db.get_user_predictions(st.session_state.user_id)
         
+        if len(all_preds) == 0:
+            st.info("No predictions yet. Make your first prediction!")
+        else:
+            pred_data = []
+            for pred in all_preds:
+                pred_id, user_id, market_date, user_pred, confidence, notes, actual, is_correct, created = pred
+                
+                if actual is None:
+                    status = "⏳ Pending"
+                    result = "-"
+                elif is_correct:
+                    status = "✅ Correct"
+                    result = actual
+                else:
+                    status = "❌ Incorrect"
+                    result = actual
+                
+                pred_data.append({
+                    'Market Date': market_date,
+                    'Your Prediction': user_pred,
+                    'Confidence': f"{confidence}%",
+                    'Actual Result': result,
+                    'Status': status,
+                })
+            
+            pred_df = pd.DataFrame(pred_data)
+            st.dataframe(pred_df, use_container_width=True, hide_index=True)
+        
+        # Update results
+        st.divider()
+        st.subheader("🔄 Update Results")
+        
+        all_preds = st.session_state.db.get_user_predictions(st.session_state.user_id)
+        pending = [p for p in all_preds if p[6] is None]
+        
+        if len(pending) > 0:
+            st.write(f"Found {len(pending)} pending predictions")
+            
+            for pred in pending:
+                pred_id, user_id, market_date, user_pred, confidence, notes, actual, is_correct, created = pred
+                
+                market_datetime = datetime.strptime(market_date, "%Y-%m-%d")
+                market_close = market_datetime.replace(hour=15, minute=0)
+                
+                if datetime.now() > market_close:
+                    st.write(f"**{market_date}**: You predicted {user_pred}")
+                    
+                    col1, col2 = st.columns(2)
+                    with col1:
+                        actual_result = st.radio(
+                            f"What was the actual result for {market_date}?",
+                            ["UP", "DOWN"],
+                            key=f"result_{pred_id}"
+                        )
+                    
+                    with col2:
+                        if st.button(f"✅ Confirm", key=f"confirm_{pred_id}"):
+                            is_correct = (actual_result == user_pred)
+                            st.session_state.db.update_result(pred_id, actual_result, is_correct)
+                            st.success("Result updated!")
+                            st.rerun()
+                    st.divider()
+        else:
+            st.info("No pending predictions to update")
+    
+    elif option == "Leaderboard":
+        st.header("🏆 Leaderboard")
+        
+        leaderboard = st.session_state.db.get_leaderboard()
+        
+        if len(leaderboard) == 0:
+            st.info("No predictions yet.")
+        else:
+            lb_data = []
+            for i, entry in enumerate(leaderboard, 1):
+                lb_data.append({
+                    '🏅 Rank': i,
+                    'Player': entry['username'],
+                    '🔥 Streak': entry['streak'],
+                    '✅ Correct': entry['correct'],
+                    '❌ Wrong': entry['total'] - entry['correct'],
+                    '🎯 Accuracy': f"{entry['accuracy']:.1f}%"
+                })
+            
+            lb_df = pd.DataFrame(lb_data)
+            st.dataframe(lb_df, use_container_width=True, hide_index=True)
+            
+            # Highlight current user
+            current_rank = next((i+1 for i, e in enumerate(leaderboard) if e['username'] == st.session_state.username), None)
+            if current_rank:
+                st.info(f"📍 You are ranked **#{current_rank}** out of {len(leaderboard)} players")
+    
+    elif option == "Invite Friends":
+        st.header("👥 Invite Friends")
+        
+        st.write("Generate a shareable invite code to let friends join your prediction group!")
+        
+        col1, col2 = st.columns(2)
         with col1:
-            prediction = st.radio(
-                "🔮 Will the market be UP or DOWN?",
-                ["UP", "DOWN"],
-                horizontal=True
-            )
+            max_uses = st.number_input("Max users (0 for unlimited):", min_value=0, value=10)
         
         with col2:
-            confidence = st.slider("📊 Your confidence level:", 1, 100, 50)
+            if st.button("🔗 Generate Invite Code", use_container_width=True):
+                code = st.session_state.db.generate_invite_code(st.session_state.user_id, max_uses if max_uses > 0 else None)
+                st.session_state.generated_code = code
+                st.success(f"✅ Invite code generated!")
         
-        notes = st.text_area("📝 Optional notes:", max_chars=200)
+        if 'generated_code' in st.session_state:
+            st.divider()
+            st.subheader("Share this code with friends:")
+            st.code(st.session_state.generated_code, language="text")
+            st.write("They can paste this code when registering to join your group!")
+    
+    elif option == "AI Model":
+        st.header("🤖 AI Model Prediction")
         
-        if st.button("✅ Submit Prediction", use_container_width=True):
-            try:
-                pred_id = st.session_state.db.add_prediction(
-                    market_date=tomorrow,
-                    user_prediction=prediction,
-                    confidence=confidence,
-                    notes=notes
-                )
-                st.success(f"✅ Prediction saved! ID: {pred_id}")
-                st.balloons()
-                
-                # Rerun to show the prediction
-                st.rerun()
-            except Exception as e:
-                st.error(f"Error saving prediction: {e}")
-
-elif option == "My Predictions":
-    st.header("📊 My Prediction History & Streak")
-    
-    # Get stats
-    stats = st.session_state.db.get_stats()
-    
-    # Display stats - responsive grid
-    col1, col2 = st.columns(2)
-    with col1:
-        st.metric("🔥 Current Streak", stats['streak'])
-        st.metric("✅ Correct", stats['correct'])
-    
-    with col2:
-        st.metric("❌ Incorrect", stats['incorrect'])
-        st.metric("📊 Total", stats['total'])
-    
-    col_accuracy = st.columns(1)[0]
-    with col_accuracy:
-        st.metric("🎯 Accuracy", f"{stats['accuracy']:.1f}%")
-    
-    st.divider()
-    
-    # Get all predictions
-    all_preds = st.session_state.db.get_all_predictions()
-    
-    if len(all_preds) == 0:
-        st.info("No predictions yet. Make your first prediction!")
-    else:
-        # Create dataframe for display
-        pred_data = []
-        for pred in all_preds:
-            pred_id, pred_date, market_date, user_pred, confidence, notes, actual, is_correct, created = pred
-            
-            # Determine status
-            if actual is None:
-                status = "⏳ Pending"
-                result = "-"
-            elif is_correct:
-                status = "✅ Correct"
-                result = actual
-            else:
-                status = "❌ Incorrect"
-                result = actual
-            
-            pred_data.append({
-                'Market Date': market_date,
-                'Your Prediction': user_pred,
-                'Confidence': f"{confidence}%",
-                'Actual Result': result,
-                'Status': status,
-                'Made On': pred_date
-            })
+        predictor, data, feature_engineer = load_models()
         
-        pred_df = pd.DataFrame(pred_data)
-        st.dataframe(pred_df, use_container_width=True, hide_index=True)
-    
-    # Button to update results (admin function)
-    st.divider()
-    st.subheader("🔄 Update Results")
-    
-    # Find pending predictions
-    all_preds = st.session_state.db.get_all_predictions()
-    pending = [p for p in all_preds if p[6] is None]  # actual_result is None
-    
-    if len(pending) > 0:
-        st.write(f"Found {len(pending)} pending predictions to update")
-        
-        for pred in pending:
-            pred_id, pred_date, market_date, user_pred, confidence, notes, actual, is_correct, created = pred
-            
-            # Check if market date has passed
-            market_datetime = datetime.strptime(market_date, "%Y-%m-%d")
-            market_close = market_datetime.replace(hour=15, minute=0)  # 3 PM
-            
-            if datetime.now() > market_close:
-                st.write(f"**{market_date}**: Your prediction was {user_pred}")
-                
-                col1, col2 = st.columns(2)
-                with col1:
-                    actual_result = st.radio(
-                        f"What was the actual result for {market_date}?",
-                        ["UP", "DOWN"],
-                        key=f"result_{pred_id}"
-                    )
-                
-                with col2:
-                    if st.button(f"✅ Confirm Result", key=f"confirm_{pred_id}"):
-                        is_correct = (actual_result == user_pred)
-                        st.session_state.db.update_result(pred_id, actual_result, is_correct)
-                        st.success("Result updated!")
-                        st.rerun()
-                st.divider()
-    else:
-        st.info("No pending predictions to update")
-
-elif option == "AI Model":
-    st.header("🤖 AI Model Prediction")
-    
-    predictor, data, feature_engineer = load_models()
-    
-    if predictor is None:
-        st.warning("⚠️ Models not trained yet. Train a new model first!")
-    else:
-        col1, col2 = st.columns(2)
-        
-        with col1:
-            if st.button("🎯 Make AI Prediction", key="predict_btn", use_container_width=True):
+        if predictor is None:
+            st.warning("⚠️ Models not ready yet...")
+        else:
+            if st.button("🎯 Get AI Prediction", use_container_width=True):
                 try:
-                    # Get latest features
                     recent_data = data.tail(1)
                     features = feature_engineer.features_list
                     X_latest = recent_data[features].values
                     X_scaled = feature_engineer.scaler.transform(X_latest)
                     
-                    # Make prediction
                     prediction = predictor.predict_single(X_scaled)
-                    
                     st.session_state.last_prediction = prediction
                 except Exception as e:
-                    st.error(f"Error making prediction: {e}")
+                    st.error(f"Error: {e}")
+            
+            if hasattr(st.session_state, 'last_prediction'):
+                pred = st.session_state.last_prediction
+                
+                col1, col2 = st.columns(2)
+                
+                with col1:
+                    if pred['prediction_label'] == 'GREEN':
+                        st.markdown("""
+                        <div style='text-align: center; padding: 20px; background-color: #90EE90; border-radius: 10px;'>
+                            <h1>🟢 GREEN DAY</h1>
+                        </div>
+                        """, unsafe_allow_html=True)
+                    else:
+                        st.markdown("""
+                        <div style='text-align: center; padding: 20px; background-color: #FFB6C6; border-radius: 10px;'>
+                            <h1>🔴 RED DAY</h1>
+                        </div>
+                        """, unsafe_allow_html=True)
+                
+                with col2:
+                    st.metric("Confidence", f"{pred['confidence']:.1%}")
+                
+                st.subheader("📊 Detailed Metrics")
+                metrics_data = {
+                    'Metric': ['Market Probability', 'Model Confidence', 'RF Confidence', 'SVM Confidence'],
+                    'Value': [
+                        f"{pred['average_probability']:.2%}",
+                        f"{pred['confidence']:.2%}",
+                        f"{pred['rf_confidence']:.2%}" if pred['rf_confidence'] else "N/A",
+                        f"{pred['svm_confidence']:.2%}" if pred['svm_confidence'] else "N/A"
+                    ]
+                }
+                
+                metrics_df = pd.DataFrame(metrics_data)
+                st.dataframe(metrics_df, use_container_width=True, hide_index=True)
+    
+    elif option == "Train New Model":
+        st.header("🚀 Train New Model")
         
-        # Display prediction results
-        if hasattr(st.session_state, 'last_prediction'):
-            pred = st.session_state.last_prediction
-            
-            # Big prediction display
-            col1, col2 = st.columns(2)
-            
-            with col1:
-                if pred['prediction_label'] == 'GREEN':
-                    st.markdown("""
-                    <div style='text-align: center; padding: 20px; background-color: #90EE90; border-radius: 10px;'>
-                        <h1>🟢 GREEN DAY</h1>
-                    </div>
-                    """, unsafe_allow_html=True)
+        st.write("Fetch fresh data and retrain all models")
+        
+        days_back = st.slider("Days of historical data:", 100, 1000, 500, 50)
+        
+        if st.button("🎯 Start Training", use_container_width=True):
+            with st.spinner("Fetching data..."):
+                data_fetcher = DataFetcher()
+                data = data_fetcher.fetch_data(days_back=days_back)
+                
+                if data is None:
+                    st.error("Failed to fetch data")
                 else:
-                    st.markdown("""
-                    <div style='text-align: center; padding: 20px; background-color: #FFB6C6; border-radius: 10px;'>
-                        <h1>🔴 RED DAY</h1>
-                    </div>
-                    """, unsafe_allow_html=True)
-            
-            with col2:
-                st.metric("Confidence Score", f"{pred['confidence']:.1%}")
-            
-            # Detailed metrics
-            st.subheader("📊 Detailed Metrics")
-            
-            metrics_data = {
-                'Metric': ['Market Probability (Up)', 'Model Confidence', 'RF Confidence', 'SVM Confidence'],
-                'Value': [
-                    f"{pred['average_probability']:.2%}",
-                    f"{pred['confidence']:.2%}",
-                    f"{pred['rf_confidence']:.2%}" if pred['rf_confidence'] else "N/A",
-                    f"{pred['svm_confidence']:.2%}" if pred['svm_confidence'] else "N/A"
-                ]
-            }
-            
-            metrics_df = pd.DataFrame(metrics_data)
-            st.dataframe(metrics_df, use_container_width=True, hide_index=True)
-            
-            # Interpretation
-            st.subheader("💡 Interpretation")
-            
-            if pred['confidence'] > 0.7:
-                st.success("✅ High confidence prediction - Models are in strong agreement")
-            elif pred['confidence'] > 0.5:
-                st.info("ℹ️ Medium confidence - Models show moderate agreement")
-            else:
-                st.warning("⚠️ Low confidence - Models are uncertain, use with caution")
+                    data_fetcher.add_daily_return()
+                    data_fetcher.add_target_label()
+                    data = data_fetcher.get_data()
+                    data_fetcher.save_data()
+                    
+                    with st.spinner("Engineering features..."):
+                        feature_engineer = FeatureEngineer()
+                        data = feature_engineer.engineer_features(data)
+                    
+                    with st.spinner("Preparing data..."):
+                        X_train, X_test, y_train, y_test = feature_engineer.prepare_for_training(data)
+                    
+                    with st.spinner("Training models..."):
+                        model_trainer = ModelTrainer()
+                        model_trainer.train_all_models(X_train, y_train, X_test, y_test)
+                        model_trainer.save_models()
+                    
+                    st.success("✅ Models trained!")
+                    
+                    st.subheader("📊 Performance")
+                    metrics = model_trainer.get_metrics()
+                    
+                    for model_name, scores in metrics.items():
+                        st.write(f"**{model_name}**")
+                        col1, col2, col3, col4 = st.columns(4)
+                        col1.metric("Accuracy", f"{scores['accuracy']:.2%}")
+                        col2.metric("Precision", f"{scores['precision']:.2%}")
+                        col3.metric("Recall", f"{scores['recall']:.2%}")
+                        col4.metric("F1-Score", f"{scores['f1']:.2%}")
 
-elif option == "Train New Model":
-    st.header("🚀 Train New Model")
-    
-    st.write("Fetch fresh data and retrain all models")
-    
-    days_back = st.slider("Days of historical data:", 100, 1000, 500, 50)
-    
-    if st.button("🎯 Start Training", use_container_width=True):
-        with st.spinner("Fetching data..."):
-            data_fetcher = DataFetcher()
-            data = data_fetcher.fetch_data(days_back=days_back)
-            
-            if data is None:
-                st.error("Failed to fetch data")
-            else:
-                data_fetcher.add_daily_return()
-                data_fetcher.add_target_label()
-                data = data_fetcher.get_data()
-                data_fetcher.save_data()
-                
-                with st.spinner("Engineering features..."):
-                    feature_engineer = FeatureEngineer()
-                    data = feature_engineer.engineer_features(data)
-                
-                with st.spinner("Preparing data..."):
-                    X_train, X_test, y_train, y_test = feature_engineer.prepare_for_training(data)
-                
-                with st.spinner("Training models..."):
-                    model_trainer = ModelTrainer()
-                    model_trainer.train_all_models(X_train, y_train, X_test, y_test)
-                    model_trainer.save_models()
-                
-                st.success("✅ Models trained and saved!")
-                
-                # Show metrics
-                st.subheader("📊 Model Performance")
-                metrics = model_trainer.get_metrics()
-                
-                for model_name, scores in metrics.items():
-                    st.write(f"**{model_name}**")
-                    col1, col2, col3, col4 = st.columns(4)
-                    col1.metric("Accuracy", f"{scores['accuracy']:.2%}")
-                    col2.metric("Precision", f"{scores['precision']:.2%}")
-                    col3.metric("Recall", f"{scores['recall']:.2%}")
-                    col4.metric("F1-Score", f"{scores['f1']:.2%}")
+
+# Main app logic
+if st.session_state.user_id is None:
+    show_login_page()
+else:
+    show_main_app()
 
 # Footer
 st.divider()
-st.caption("🤖 Powered by Random Forest, SVM, and Neural Networks | Data from Yahoo Finance")
+st.caption("🤖 Powered by ML | 👥 Multi-user competitive predictions")

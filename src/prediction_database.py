@@ -4,6 +4,8 @@ import sqlite3
 import os
 from datetime import datetime
 import json
+import uuid
+import hashlib
 
 
 class PredictionDatabase:
@@ -20,47 +22,159 @@ class PredictionDatabase:
         conn = sqlite3.connect(self.db_path)
         cursor = conn.cursor()
         
+        # Users table
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                username TEXT UNIQUE NOT NULL,
+                password_hash TEXT NOT NULL,
+                invite_code TEXT UNIQUE,
+                created_at TEXT NOT NULL
+            )
+        ''')
+        
+        # User predictions table
         cursor.execute('''
             CREATE TABLE IF NOT EXISTS user_predictions (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                prediction_date TEXT NOT NULL,
+                user_id INTEGER NOT NULL,
                 market_date TEXT NOT NULL,
                 user_prediction TEXT NOT NULL,
                 confidence INTEGER,
                 notes TEXT,
                 actual_result TEXT,
                 is_correct INTEGER,
-                created_at TEXT NOT NULL
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (user_id) REFERENCES users(id)
+            )
+        ''')
+        
+        # Invite codes table
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS invite_codes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                code TEXT UNIQUE NOT NULL,
+                created_by_user_id INTEGER NOT NULL,
+                max_uses INTEGER,
+                current_uses INTEGER DEFAULT 0,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (created_by_user_id) REFERENCES users(id)
             )
         ''')
         
         conn.commit()
         conn.close()
     
-    def add_prediction(self, market_date, user_prediction, confidence=50, notes=""):
-        """
-        Add a new user prediction
-        
-        Args:
-            market_date (str): Date of market prediction (YYYY-MM-DD)
-            user_prediction (str): "UP" or "DOWN"
-            confidence (int): User's confidence 0-100
-            notes (str): Optional notes
-            
-        Returns:
-            int: Prediction ID
-        """
+    def hash_password(self, password):
+        """Hash password"""
+        return hashlib.sha256(password.encode()).hexdigest()
+    
+    def create_user(self, username, password):
+        """Create new user"""
         conn = sqlite3.connect(self.db_path)
         cursor = conn.cursor()
         
-        prediction_date = datetime.now().strftime("%Y-%m-%d")
+        try:
+            password_hash = self.hash_password(password)
+            created_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            
+            cursor.execute('''
+                INSERT INTO users (username, password_hash, created_at)
+                VALUES (?, ?, ?)
+            ''', (username, password_hash, created_at))
+            
+            conn.commit()
+            user_id = cursor.lastrowid
+            conn.close()
+            return user_id
+        except sqlite3.IntegrityError:
+            conn.close()
+            return None
+    
+    def verify_user(self, username, password):
+        """Verify user credentials"""
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        
+        password_hash = self.hash_password(password)
+        cursor.execute('SELECT id FROM users WHERE username = ? AND password_hash = ?', 
+                      (username, password_hash))
+        result = cursor.fetchone()
+        conn.close()
+        
+        return result[0] if result else None
+    
+    def get_user_by_username(self, username):
+        """Get user ID by username"""
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        
+        cursor.execute('SELECT id FROM users WHERE username = ?', (username,))
+        result = cursor.fetchone()
+        conn.close()
+        
+        return result[0] if result else None
+    
+    def generate_invite_code(self, user_id, max_uses=None):
+        """Generate shareable invite code"""
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        
+        code = str(uuid.uuid4())[:8].upper()
+        created_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        
+        cursor.execute('''
+            INSERT INTO invite_codes (code, created_by_user_id, max_uses, created_at)
+            VALUES (?, ?, ?, ?)
+        ''', (code, user_id, max_uses, created_at))
+        
+        conn.commit()
+        conn.close()
+        return code
+    
+    def validate_invite_code(self, code):
+        """Check if invite code is valid"""
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        
+        cursor.execute('''
+            SELECT id, max_uses, current_uses FROM invite_codes WHERE code = ?
+        ''', (code,))
+        result = cursor.fetchone()
+        
+        if result:
+            code_id, max_uses, current_uses = result
+            if max_uses is None or current_uses < max_uses:
+                conn.close()
+                return True
+        
+        conn.close()
+        return False
+    
+    def use_invite_code(self, code):
+        """Increment invite code usage"""
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        
+        cursor.execute('''
+            UPDATE invite_codes SET current_uses = current_uses + 1 WHERE code = ?
+        ''', (code,))
+        
+        conn.commit()
+        conn.close()
+    
+    def add_prediction(self, user_id, market_date, user_prediction, confidence=50, notes=""):
+        """Add a new user prediction"""
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        
         created_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         
         cursor.execute('''
             INSERT INTO user_predictions 
-            (prediction_date, market_date, user_prediction, confidence, notes, created_at)
+            (user_id, market_date, user_prediction, confidence, notes, created_at)
             VALUES (?, ?, ?, ?, ?, ?)
-        ''', (prediction_date, market_date, user_prediction.upper(), confidence, notes, created_at))
+        ''', (user_id, market_date, user_prediction.upper(), confidence, notes, created_at))
         
         conn.commit()
         pred_id = cursor.lastrowid
@@ -69,14 +183,7 @@ class PredictionDatabase:
         return pred_id
     
     def update_result(self, prediction_id, actual_result, is_correct):
-        """
-        Update prediction with actual market result
-        
-        Args:
-            prediction_id (int): ID of prediction
-            actual_result (str): "UP" or "DOWN"
-            is_correct (bool): Whether prediction was correct
-        """
+        """Update prediction with actual market result"""
         conn = sqlite3.connect(self.db_path)
         cursor = conn.cursor()
         
@@ -89,94 +196,82 @@ class PredictionDatabase:
         conn.commit()
         conn.close()
     
-    def get_all_predictions(self):
-        """Get all predictions"""
+    def get_user_predictions(self, user_id):
+        """Get all predictions for a user"""
         conn = sqlite3.connect(self.db_path)
         cursor = conn.cursor()
         
-        cursor.execute('SELECT * FROM user_predictions ORDER BY market_date DESC')
+        cursor.execute('''
+            SELECT * FROM user_predictions 
+            WHERE user_id = ? 
+            ORDER BY market_date DESC
+        ''', (user_id,))
         results = cursor.fetchall()
         conn.close()
         
         return results
     
-    def get_predictions_by_date(self, prediction_date):
-        """Get predictions made on a specific date"""
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        
-        cursor.execute(
-            'SELECT * FROM user_predictions WHERE prediction_date = ? ORDER BY created_at DESC',
-            (prediction_date,)
-        )
-        results = cursor.fetchall()
-        conn.close()
-        
-        return results
-    
-    def get_prediction_by_market_date(self, market_date):
+    def get_prediction_by_market_date(self, user_id, market_date):
         """Get prediction for a specific market date"""
         conn = sqlite3.connect(self.db_path)
         cursor = conn.cursor()
         
-        cursor.execute(
-            'SELECT * FROM user_predictions WHERE market_date = ?',
-            (market_date,)
-        )
+        cursor.execute('''
+            SELECT * FROM user_predictions 
+            WHERE user_id = ? AND market_date = ?
+        ''', (user_id, market_date))
         result = cursor.fetchone()
         conn.close()
         
         return result
     
-    def get_streak(self):
-        """
-        Calculate current streak
-        
-        Returns:
-            int: Current winning streak (only counts completed predictions)
-        """
+    def get_user_streak(self, user_id):
+        """Calculate current streak for user"""
         conn = sqlite3.connect(self.db_path)
         cursor = conn.cursor()
         
-        # Get only completed predictions (where result is determined)
         cursor.execute('''
             SELECT is_correct FROM user_predictions 
-            WHERE is_correct IS NOT NULL 
+            WHERE user_id = ? AND is_correct IS NOT NULL
             ORDER BY market_date DESC
-        ''')
+        ''', (user_id,))
         
         results = cursor.fetchall()
         conn.close()
         
         streak = 0
         for result in results:
-            if result[0] == 1:  # Correct
+            if result[0] == 1:
                 streak += 1
             else:
                 break
         
         return streak
     
-    def get_stats(self):
-        """
-        Get prediction statistics
-        
-        Returns:
-            dict: Stats including total, correct, incorrect, accuracy
-        """
+    def get_user_stats(self, user_id):
+        """Get prediction statistics for user"""
         conn = sqlite3.connect(self.db_path)
         cursor = conn.cursor()
         
         # Total predictions (completed)
-        cursor.execute('SELECT COUNT(*) FROM user_predictions WHERE is_correct IS NOT NULL')
+        cursor.execute('''
+            SELECT COUNT(*) FROM user_predictions 
+            WHERE user_id = ? AND is_correct IS NOT NULL
+        ''', (user_id,))
         total = cursor.fetchone()[0]
         
         # Correct predictions
-        cursor.execute('SELECT COUNT(*) FROM user_predictions WHERE is_correct = 1')
+        cursor.execute('''
+            SELECT COUNT(*) FROM user_predictions 
+            WHERE user_id = ? AND is_correct = 1
+        ''', (user_id,))
         correct = cursor.fetchone()[0]
         
         # Incorrect predictions
-        cursor.execute('SELECT COUNT(*) FROM user_predictions WHERE is_correct = 0')
+        cursor.execute('''
+            SELECT COUNT(*) FROM user_predictions 
+            WHERE user_id = ? AND is_correct = 0
+        ''', (user_id,))
         incorrect = cursor.fetchone()[0]
         
         conn.close()
@@ -188,12 +283,38 @@ class PredictionDatabase:
             'correct': correct,
             'incorrect': incorrect,
             'accuracy': accuracy,
-            'streak': self.get_streak()
+            'streak': self.get_user_streak(user_id)
         }
     
-    def get_column_names(self):
-        """Get column names for predictions table"""
-        return [
-            'id', 'prediction_date', 'market_date', 'user_prediction',
-            'confidence', 'notes', 'actual_result', 'is_correct', 'created_at'
-        ]
+    def get_leaderboard(self):
+        """Get leaderboard of all users"""
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        
+        cursor.execute('''
+            SELECT 
+                u.id, u.username,
+                COUNT(CASE WHEN up.is_correct = 1 THEN 1 END) as correct,
+                COUNT(CASE WHEN up.is_correct IS NOT NULL THEN 1 END) as total
+            FROM users u
+            LEFT JOIN user_predictions up ON u.id = up.user_id
+            GROUP BY u.id, u.username
+            ORDER BY correct DESC, total DESC
+        ''')
+        
+        results = cursor.fetchall()
+        conn.close()
+        
+        leaderboard = []
+        for user_id, username, correct, total in results:
+            accuracy = (correct / total * 100) if total > 0 else 0
+            streak = self.get_user_streak(user_id)
+            leaderboard.append({
+                'username': username,
+                'correct': correct,
+                'total': total,
+                'accuracy': accuracy,
+                'streak': streak
+            })
+        
+        return leaderboard
