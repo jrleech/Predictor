@@ -6,6 +6,7 @@ from datetime import datetime
 import json
 import uuid
 import hashlib
+import tempfile
 
 
 class PredictionDatabase:
@@ -13,59 +14,79 @@ class PredictionDatabase:
     
     def __init__(self, db_path="data/predictions.db"):
         """Initialize database"""
-        os.makedirs(os.path.dirname(db_path) or ".", exist_ok=True)
-        self.db_path = db_path
+        # Try to use the specified path first
+        try:
+            os.makedirs(os.path.dirname(db_path) or ".", exist_ok=True)
+            # Test write access
+            test_conn = sqlite3.connect(db_path)
+            test_conn.execute("PRAGMA journal_mode=WAL")
+            test_conn.close()
+            self.db_path = db_path
+        except (OSError, sqlite3.OperationalError):
+            # Fall back to temp directory if data directory is not writable
+            temp_dir = tempfile.gettempdir()
+            self.db_path = os.path.join(temp_dir, "predictions.db")
+            print(f"[PredictionDatabase] Warning: Could not write to {db_path}, using {self.db_path}")
+        
         print(f"[PredictionDatabase] Initializing with db_path: {self.db_path}")
         self.init_database()
         print(f"[PredictionDatabase] Methods available: {[m for m in dir(self) if not m.startswith('_')]}")
     
     def init_database(self):
         """Create tables if they don't exist"""
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        
-        # Users table
-        cursor.execute('''
-            CREATE TABLE IF NOT EXISTS users (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                username TEXT UNIQUE NOT NULL,
-                password_hash TEXT NOT NULL,
-                invite_code TEXT UNIQUE,
-                created_at TEXT NOT NULL
-            )
-        ''')
-        
-        # User predictions table
-        cursor.execute('''
-            CREATE TABLE IF NOT EXISTS user_predictions (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id INTEGER NOT NULL,
-                market_date TEXT NOT NULL,
-                user_prediction TEXT NOT NULL,
-                confidence INTEGER,
-                notes TEXT,
-                actual_result TEXT,
-                is_correct INTEGER,
-                created_at TEXT NOT NULL,
-                FOREIGN KEY (user_id) REFERENCES users(id)
-            )
-        ''')
-        
-        # Invite codes table
-        cursor.execute('''
-            CREATE TABLE IF NOT EXISTS invite_codes (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                code TEXT UNIQUE NOT NULL,
-                created_by_user_id INTEGER NOT NULL,
-                max_uses INTEGER,
-                current_uses INTEGER DEFAULT 0,
-                created_at TEXT NOT NULL,
-                FOREIGN KEY (created_by_user_id) REFERENCES users(id)
-            )
-        ''')
-        
-        conn.commit()
-        conn.close()
+        try:
+            conn = sqlite3.connect(self.db_path)
+            conn.execute("PRAGMA journal_mode=WAL")  # Enable WAL mode for better concurrency
+            cursor = conn.cursor()
+            
+            # Users table
+            cursor.execute('''
+                CREATE TABLE IF NOT EXISTS users (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    username TEXT UNIQUE NOT NULL,
+                    password_hash TEXT NOT NULL,
+                    invite_code TEXT UNIQUE,
+                    created_at TEXT NOT NULL
+                )
+            ''')
+            
+            # User predictions table
+            cursor.execute('''
+                CREATE TABLE IF NOT EXISTS user_predictions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL,
+                    market_date TEXT NOT NULL,
+                    user_prediction TEXT NOT NULL,
+                    confidence INTEGER,
+                    notes TEXT,
+                    actual_result TEXT,
+                    is_correct INTEGER,
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY (user_id) REFERENCES users(id)
+                )
+            ''')
+            
+            # Invite codes table
+            cursor.execute('''
+                CREATE TABLE IF NOT EXISTS invite_codes (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    code TEXT UNIQUE NOT NULL,
+                    created_by_user_id INTEGER NOT NULL,
+                    max_uses INTEGER,
+                    current_uses INTEGER DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY (created_by_user_id) REFERENCES users(id)
+                )
+            ''')
+            
+            conn.commit()
+            conn.close()
+            print(f"[PredictionDatabase] Database tables initialized at {self.db_path}")
+        except Exception as e:
+            print(f"[PredictionDatabase] Error initializing database: {str(e)}")
+            import traceback
+            traceback.print_exc()
+            raise
     
     def hash_password(self, password):
         """Hash password"""
@@ -200,123 +221,169 @@ class PredictionDatabase:
     
     def get_user_predictions(self, user_id):
         """Get all predictions for a user"""
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        
-        cursor.execute('''
-            SELECT * FROM user_predictions 
-            WHERE user_id = ? 
-            ORDER BY market_date DESC
-        ''', (user_id,))
-        results = cursor.fetchall()
-        conn.close()
-        
-        return results
+        try:
+            conn = sqlite3.connect(self.db_path)
+            cursor = conn.cursor()
+            
+            cursor.execute('''
+                SELECT * FROM user_predictions 
+                WHERE user_id = ? 
+                ORDER BY market_date DESC
+            ''', (user_id,))
+            results = cursor.fetchall()
+            conn.close()
+            
+            return results
+        except sqlite3.OperationalError as e:
+            print(f"[PredictionDatabase] SQLite error in get_user_predictions: {str(e)}")
+            return []
+        except Exception as e:
+            print(f"[PredictionDatabase] Unexpected error in get_user_predictions: {str(e)}")
+            return []
     
     def get_prediction_by_market_date(self, user_id, market_date):
         """Get prediction for a specific market date"""
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        
-        cursor.execute('''
-            SELECT * FROM user_predictions 
-            WHERE user_id = ? AND market_date = ?
-        ''', (user_id, market_date))
-        result = cursor.fetchone()
-        conn.close()
-        
-        return result
+        try:
+            conn = sqlite3.connect(self.db_path)
+            cursor = conn.cursor()
+            
+            cursor.execute('''
+                SELECT * FROM user_predictions 
+                WHERE user_id = ? AND market_date = ?
+            ''', (user_id, market_date))
+            result = cursor.fetchone()
+            conn.close()
+            
+            return result
+        except sqlite3.OperationalError as e:
+            print(f"[PredictionDatabase] SQLite error in get_prediction_by_market_date: {str(e)}")
+            return None
+        except Exception as e:
+            print(f"[PredictionDatabase] Unexpected error in get_prediction_by_market_date: {str(e)}")
+            return None
     
     def get_user_streak(self, user_id):
         """Calculate current streak for user"""
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        
-        cursor.execute('''
-            SELECT is_correct FROM user_predictions 
-            WHERE user_id = ? AND is_correct IS NOT NULL
-            ORDER BY market_date DESC
-        ''', (user_id,))
-        
-        results = cursor.fetchall()
-        conn.close()
-        
-        streak = 0
-        for result in results:
-            if result[0] == 1:
-                streak += 1
-            else:
-                break
-        
-        return streak
+        try:
+            conn = sqlite3.connect(self.db_path)
+            cursor = conn.cursor()
+            
+            cursor.execute('''
+                SELECT is_correct FROM user_predictions 
+                WHERE user_id = ? AND is_correct IS NOT NULL
+                ORDER BY market_date DESC
+            ''', (user_id,))
+            
+            results = cursor.fetchall()
+            conn.close()
+            
+            streak = 0
+            for result in results:
+                if result[0] == 1:
+                    streak += 1
+                else:
+                    break
+            
+            return streak
+        except sqlite3.OperationalError as e:
+            print(f"[PredictionDatabase] SQLite error in get_user_streak: {str(e)}")
+            return 0
+        except Exception as e:
+            print(f"[PredictionDatabase] Unexpected error in get_user_streak: {str(e)}")
+            return 0
     
     def get_user_stats(self, user_id):
         """Get prediction statistics for user"""
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        
-        # Total predictions (completed)
-        cursor.execute('''
-            SELECT COUNT(*) FROM user_predictions 
-            WHERE user_id = ? AND is_correct IS NOT NULL
-        ''', (user_id,))
-        total = cursor.fetchone()[0]
-        
-        # Correct predictions
-        cursor.execute('''
-            SELECT COUNT(*) FROM user_predictions 
-            WHERE user_id = ? AND is_correct = 1
-        ''', (user_id,))
-        correct = cursor.fetchone()[0]
-        
-        # Incorrect predictions
-        cursor.execute('''
-            SELECT COUNT(*) FROM user_predictions 
-            WHERE user_id = ? AND is_correct = 0
-        ''', (user_id,))
-        incorrect = cursor.fetchone()[0]
-        
-        conn.close()
-        
-        accuracy = (correct / total * 100) if total > 0 else 0
-        
-        return {
-            'total': total,
-            'correct': correct,
-            'incorrect': incorrect,
-            'accuracy': accuracy,
-            'streak': self.get_user_streak(user_id)
-        }
+        try:
+            conn = sqlite3.connect(self.db_path)
+            cursor = conn.cursor()
+            
+            # Total predictions (completed)
+            cursor.execute('''
+                SELECT COUNT(*) FROM user_predictions 
+                WHERE user_id = ? AND is_correct IS NOT NULL
+            ''', (user_id,))
+            total = cursor.fetchone()[0]
+            
+            # Correct predictions
+            cursor.execute('''
+                SELECT COUNT(*) FROM user_predictions 
+                WHERE user_id = ? AND is_correct = 1
+            ''', (user_id,))
+            correct = cursor.fetchone()[0]
+            
+            # Incorrect predictions
+            cursor.execute('''
+                SELECT COUNT(*) FROM user_predictions 
+                WHERE user_id = ? AND is_correct = 0
+            ''', (user_id,))
+            incorrect = cursor.fetchone()[0]
+            
+            conn.close()
+            
+            accuracy = (correct / total * 100) if total > 0 else 0
+            
+            return {
+                'total': total,
+                'correct': correct,
+                'incorrect': incorrect,
+                'accuracy': accuracy,
+                'streak': self.get_user_streak(user_id)
+            }
+        except sqlite3.OperationalError as e:
+            print(f"[PredictionDatabase] SQLite error in get_user_stats: {str(e)}")
+            print(f"[PredictionDatabase] Database path: {self.db_path}")
+            print(f"[PredictionDatabase] User ID: {user_id}")
+            # Return default stats if database error occurs
+            return {
+                'total': 0,
+                'correct': 0,
+                'incorrect': 0,
+                'accuracy': 0,
+                'streak': 0
+            }
+        except Exception as e:
+            print(f"[PredictionDatabase] Unexpected error in get_user_stats: {str(e)}")
+            import traceback
+            traceback.print_exc()
+            raise
     
     def get_leaderboard(self):
         """Get leaderboard of all users"""
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        
-        cursor.execute('''
-            SELECT 
-                u.id, u.username,
-                COUNT(CASE WHEN up.is_correct = 1 THEN 1 END) as correct,
-                COUNT(CASE WHEN up.is_correct IS NOT NULL THEN 1 END) as total
-            FROM users u
-            LEFT JOIN user_predictions up ON u.id = up.user_id
-            GROUP BY u.id, u.username
-            ORDER BY correct DESC, total DESC
-        ''')
-        
-        results = cursor.fetchall()
-        conn.close()
-        
-        leaderboard = []
-        for user_id, username, correct, total in results:
-            accuracy = (correct / total * 100) if total > 0 else 0
-            streak = self.get_user_streak(user_id)
-            leaderboard.append({
-                'username': username,
-                'correct': correct,
-                'total': total,
-                'accuracy': accuracy,
-                'streak': streak
-            })
-        
-        return leaderboard
+        try:
+            conn = sqlite3.connect(self.db_path)
+            cursor = conn.cursor()
+            
+            cursor.execute('''
+                SELECT 
+                    u.id, u.username,
+                    COUNT(CASE WHEN up.is_correct = 1 THEN 1 END) as correct,
+                    COUNT(CASE WHEN up.is_correct IS NOT NULL THEN 1 END) as total
+                FROM users u
+                LEFT JOIN user_predictions up ON u.id = up.user_id
+                GROUP BY u.id, u.username
+                ORDER BY correct DESC, total DESC
+            ''')
+            
+            results = cursor.fetchall()
+            conn.close()
+            
+            leaderboard = []
+            for user_id, username, correct, total in results:
+                accuracy = (correct / total * 100) if total > 0 else 0
+                streak = self.get_user_streak(user_id)
+                leaderboard.append({
+                    'username': username,
+                    'correct': correct,
+                    'total': total,
+                    'accuracy': accuracy,
+                    'streak': streak
+                })
+            
+            return leaderboard
+        except sqlite3.OperationalError as e:
+            print(f"[PredictionDatabase] SQLite error in get_leaderboard: {str(e)}")
+            return []
+        except Exception as e:
+            print(f"[PredictionDatabase] Unexpected error in get_leaderboard: {str(e)}")
+            return []
