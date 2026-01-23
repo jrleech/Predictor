@@ -45,10 +45,16 @@ class DataFetcher:
         
         try:
             self.data = yf.download(self.symbol, start=start_date, end=end_date)
+            
+            if self.data is None or len(self.data) == 0:
+                print("No data returned from yfinance")
+                return None
+            
             self.data = self.data.reset_index()
             # Flatten column names if they are MultiIndex
             if isinstance(self.data.columns, pd.MultiIndex):
                 self.data.columns = ['_'.join(col).strip('_') for col in self.data.columns.values]
+            
             print(f"Successfully fetched {len(self.data)} records")
             print(f"Columns: {list(self.data.columns)}")
             return self.data

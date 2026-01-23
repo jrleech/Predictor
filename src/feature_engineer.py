@@ -198,12 +198,25 @@ class FeatureEngineer:
         Returns:
             tuple: (X_train, X_test, y_train, y_test)
         """
+        if data is None or len(data) == 0:
+            raise ValueError("No data provided")
+        
         # Drop rows with NaN values
         data = data.dropna()
+        
+        if len(data) < 50:
+            raise ValueError(f"Insufficient data: {len(data)} samples (need at least 50)")
         
         # Separate features and target
         X = data[self.features_list]
         y = data['Target']
+        
+        # Check for NaN in features
+        if X.isna().any().any():
+            X = X.fillna(X.mean())
+        
+        if len(X) < 50:
+            raise ValueError(f"Insufficient valid features: {len(X)} samples after cleaning")
         
         # Split into train and test
         split_idx = int(len(data) * (1 - test_size))

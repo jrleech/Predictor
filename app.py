@@ -92,28 +92,51 @@ def load_models():
         data = data_fetcher.load_data()
         
         # If no local data, fetch fresh data
-        if data is None:
-            st.warning("⚠️ Fetching fresh market data...")
-            data = data_fetcher.fetch_data(days_back=500)
-            if data is None:
-                st.error("Failed to fetch data")
+        if data is None or len(data) < 50:
+            st.info("📊 Fetching fresh market data...")
+            data = data_fetcher.fetch_data(days_back=1000)  # Get more days for stability
+            if data is None or len(data) < 50:
+                st.error("❌ Unable to fetch sufficient market data. Please try again later.")
                 return None, None, None
+            
+            data_fetcher.add_daily_return()
+            data_fetcher.add_target_label()
+            data_fetcher.save_data()
         
-        data_fetcher.add_daily_return()
-        data_fetcher.add_target_label()
+        # Add returns if not present
+        if 'Daily_Return' not in data.columns:
+            data_fetcher.add_daily_return()
+        if 'Target' not in data.columns:
+            data_fetcher.add_target_label()
+        
+        data = data_fetcher.get_data()
+        
+        if data is None or len(data) < 50:
+            st.error("❌ Insufficient data after processing")
+            return None, None, None
         
         feature_engineer = FeatureEngineer()
         data = feature_engineer.engineer_features(data)
-        X_train, X_test, y_train, y_test = feature_engineer.prepare_for_training(data)
+        
+        try:
+            X_train, X_test, y_train, y_test = feature_engineer.prepare_for_training(data)
+        except ValueError as ve:
+            st.error(f"❌ Data preparation error: {ve}")
+            return None, None, None
         
         model_trainer = ModelTrainer()
         model_trainer.load_models()
         
         # If models don't exist locally, train them
         if model_trainer.rf_model is None or model_trainer.svm_model is None:
-            st.warning("⚠️ Training models for first time...")
-            model_trainer.train_all_models(X_train, y_train, X_test, y_test)
-            model_trainer.save_models()
+            st.info("🤖 Training models for first time...")
+            try:
+                model_trainer.train_all_models(X_train, y_train, X_test, y_test)
+                model_trainer.save_models()
+                st.success("✅ Models trained and cached!")
+            except Exception as train_error:
+                st.error(f"❌ Model training error: {train_error}")
+                return None, None, None
         
         predictor = Predictor(
             rf_model=model_trainer.rf_model,
@@ -124,7 +147,7 @@ def load_models():
         
         return predictor, data, feature_engineer
     except Exception as e:
-        st.error(f"Error loading models: {e}")
+        st.error(f"❌ Error loading models: {str(e)}")
         return None, None, None
 
 if option == "Make Prediction":
