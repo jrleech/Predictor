@@ -321,6 +321,47 @@ def show_main_app():
             if notes:
                 st.info(f"📝 Notes: {notes}")
             
+            # Add edit/reset button if result hasn't come in yet
+            if not actual:
+                st.divider()
+                st.subheader("📝 Edit Your Prediction")
+                
+                col1, col2, col3 = st.columns(3)
+                
+                with col1:
+                    new_prediction = st.radio(
+                        "Update prediction:",
+                        ["UP", "DOWN"],
+                        index=0 if pred == "UP" else 1,
+                        key="edit_pred_radio"
+                    )
+                
+                with col2:
+                    new_confidence = st.slider("Update confidence:", 1, 100, confidence, key="edit_conf_slider")
+                
+                with col3:
+                    new_notes = st.text_area("Update notes:", value=notes or "", max_chars=200, key="edit_notes")
+                
+                col1, col2 = st.columns(2)
+                
+                with col1:
+                    if st.button("✏️ Update Prediction", use_container_width=True):
+                        try:
+                            st.session_state.db.update_prediction(pred_id, new_prediction, new_confidence, new_notes)
+                            st.success("✅ Prediction updated!")
+                            st.rerun()
+                        except Exception as e:
+                            st.error(f"Error updating prediction: {e}")
+                
+                with col2:
+                    if st.button("🗑️ Delete & Start Over", use_container_width=True, help="Delete this prediction and make a new one"):
+                        try:
+                            st.session_state.db.delete_prediction(pred_id)
+                            st.success("✅ Prediction deleted! You can now make a new one.")
+                            st.rerun()
+                        except Exception as e:
+                            st.error(f"Error deleting prediction: {e}")
+            
             if actual:
                 st.subheader("✅ Result")
                 col1, col2, col3 = st.columns(3)

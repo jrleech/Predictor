@@ -269,6 +269,26 @@ class PredictionDatabase:
         conn.commit()
         conn.close()
     
+    def update_prediction(self, prediction_id, user_prediction, confidence, notes=""):
+        """Update user prediction before market close"""
+        try:
+            conn = sqlite3.connect(self.db_path)
+            cursor = conn.cursor()
+            
+            cursor.execute('''
+                UPDATE user_predictions
+                SET user_prediction = ?, confidence = ?, notes = ?
+                WHERE id = ?
+            ''', (user_prediction.upper(), confidence, notes, prediction_id))
+            
+            conn.commit()
+            conn.close()
+            print(f"[PredictionDatabase] Updated prediction {prediction_id}")
+            return True
+        except Exception as e:
+            print(f"[PredictionDatabase] Error updating prediction: {str(e)}")
+            return False
+    
     def get_user_predictions(self, user_id):
         """Get all predictions for a user"""
         try:
