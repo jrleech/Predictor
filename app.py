@@ -279,10 +279,16 @@ def show_main_app():
     with st.sidebar:
         st.header(f"👤 {st.session_state.username}")
         
-        option = st.radio(
-            "Navigation",
-            ["Make Prediction", "My Predictions", "Leaderboard", "AI Model", "Invite Friends", "Train New Model", "Logout"]
-        )
+        # Build navigation options
+        nav_options = ["Make Prediction", "My Predictions", "Leaderboard", "AI Model", "Invite Friends", "Train New Model"]
+        
+        # Add Admin option if user is admin
+        if st.session_state.db.is_admin(st.session_state.user_id):
+            nav_options.insert(5, "🔧 Admin Panel")
+        
+        nav_options.append("Logout")
+        
+        option = st.radio("Navigation", nav_options)
         
         if option == "Logout":
             st.session_state.user_id = None
@@ -601,6 +607,61 @@ def show_main_app():
                         col2.metric("Precision", f"{scores['precision']:.2%}")
                         col3.metric("Recall", f"{scores['recall']:.2%}")
                         col4.metric("F1-Score", f"{scores['f1']:.2%}")
+    
+    elif option == "🔧 Admin Panel":
+        if not st.session_state.db.is_admin(st.session_state.user_id):
+            st.error("❌ You don't have admin access")
+        else:
+            st.header("🔧 Admin Panel")
+            st.write("Manage users and their predictions")
+            
+            st.divider()
+            st.subheader("👥 All Users")
+            
+            users = st.session_state.db.get_all_users_with_predictions()
+            
+            if len(users) == 0:
+                st.info("No users found")
+            else:
+                for user in users:
+                    with st.expander(f"👤 {user['username']} - {user['total_predictions']} predictions ({user['accuracy']:.0f}% accuracy)"):
+                        st.write(f"**User ID:** {user['user_id']}")
+                        st.write(f"**Created:** {user['created_at']}")
+                        
+                        col1, col2, col3 = st.columns(3)
+                        col1.metric("Total Predictions", user['total_predictions'])
+                        col2.metric("Correct", user['correct'])
+                        col3.metric("Accuracy", f"{user['accuracy']:.1f}%")
+                        
+                        st.divider()
+                        st.write("**User Predictions:**")
+                        
+                        user_preds = st.session_state.db.get_user_predictions_admin(user['user_id'])
+                        
+                        if len(user_preds) == 0:
+                            st.write("No predictions")
+                        else:
+                            for pred in user_preds:
+                                pred_id, market_date, prediction, confidence, actual, is_correct, created = pred
+                                
+                                status = "✅" if is_correct else ("❌" if is_correct is False else "⏳")
+                                if actual is None:
+                                    status_text = "Pending"
+                                elif is_correct:
+                                    status_text = "Correct"
+                                else:
+                                    status_text = "Incorrect"
+                                
+                                col1, col2, col3, col4, col5 = st.columns([2, 1.5, 1, 1.5, 1])
+                                col1.write(f"{market_date}")
+                                col2.write(f"Pred: {prediction}")
+                                col3.write(f"Conf: {confidence}%")
+                                col4.write(f"Result: {actual or '-'}")
+                                
+                                if col5.button("🗑️ Delete", key=f"del_{pred_id}"):
+                                    if st.session_state.db.delete_prediction(pred_id):
+                                        st.success(f"Deleted prediction {pred_id}")
+                                        st.rerun()
 
 
 # Main app logic

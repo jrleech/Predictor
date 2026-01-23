@@ -45,9 +45,19 @@ class PredictionDatabase:
                     username TEXT UNIQUE NOT NULL,
                     password_hash TEXT NOT NULL,
                     invite_code TEXT UNIQUE,
+                    is_admin INTEGER DEFAULT 0,
                     created_at TEXT NOT NULL
                 )
             ''')
+            
+            # Check if is_admin column exists, add if not
+            cursor.execute("PRAGMA table_info(users)")
+            user_columns = [col[1] for col in cursor.fetchall()]
+            if 'is_admin' not in user_columns:
+                try:
+                    cursor.execute("ALTER TABLE users ADD COLUMN is_admin INTEGER DEFAULT 0")
+                except sqlite3.OperationalError:
+                    pass
             
             # Check if user_predictions table exists and has user_id column
             cursor.execute("PRAGMA table_info(user_predictions)")
@@ -427,3 +437,104 @@ class PredictionDatabase:
         except Exception as e:
             print(f"[PredictionDatabase] Unexpected error in get_leaderboard: {str(e)}")
             return []
+    
+    def is_admin(self, user_id):
+        """Check if user is admin"""
+        try:
+            conn = sqlite3.connect(self.db_path)
+            cursor = conn.cursor()
+            
+            cursor.execute('SELECT is_admin FROM users WHERE id = ?', (user_id,))
+            result = cursor.fetchone()
+            conn.close()
+            
+            return result[0] == 1 if result else False
+        except Exception as e:
+            print(f"[PredictionDatabase] Error checking admin status: {str(e)}")
+            return False
+    
+    def set_admin(self, user_id, is_admin=True):
+        """Set user as admin"""
+        try:
+            conn = sqlite3.connect(self.db_path)
+            cursor = conn.cursor()
+            
+            cursor.execute('UPDATE users SET is_admin = ? WHERE id = ?', (1 if is_admin else 0, user_id))
+            conn.commit()
+            conn.close()
+            print(f"[PredictionDatabase] User {user_id} admin status set to {is_admin}")
+        except Exception as e:
+            print(f"[PredictionDatabase] Error setting admin: {str(e)}")
+    
+    def get_all_users_with_predictions(self):
+        """Get all users and their predictions for admin view"""
+        try:
+            conn = sqlite3.connect(self.db_path)
+            cursor = conn.cursor()
+            
+            cursor.execute('''
+                SELECT 
+                    u.id, u.username,
+                    COUNT(CASE WHEN up.is_correct IS NOT NULL THEN 1 END) as total_predictions,
+                    COUNT(CASE WHEN up.is_correct = 1 THEN 1 END) as correct,
+                    u.created_at
+                FROM users u
+                LEFT JOIN user_predictions up ON u.id = up.user_id
+                GROUP BY u.id, u.username, u.created_at
+                ORDER BY u.created_at DESC
+            ''')
+            
+            results = cursor.fetchall()
+            conn.close()
+            
+            users = []
+            for user_id, username, total, correct, created_at in results:
+                users.append({
+                    'user_id': user_id,
+                    'username': username,
+                    'total_predictions': total,
+                    'correct': correct,
+                    'accuracy': (correct / total * 100) if total > 0 else 0,
+                    'created_at': created_at
+                })
+            
+            return users
+        except Exception as e:
+            print(f"[PredictionDatabase] Error getting all users: {str(e)}")
+            return []
+    
+    def delete_prediction(self, prediction_id):
+        """Delete a specific prediction"""
+        try:
+            conn = sqlite3.connect(self.db_path)
+            cursor = conn.cursor()
+            
+            cursor.execute('DELETE FROM user_predictions WHERE id = ?', (prediction_id,))
+            conn.commit()
+            conn.close()
+            print(f"[PredictionDatabase] Deleted prediction {prediction_id}")
+            return True
+        except Exception as e:
+            print(f"[PredictionDatabase] Error deleting prediction: {str(e)}")
+            return False
+    
+    def get_user_predictions_admin(self, user_id):
+        """Get all predictions for a user (admin view with IDs)"""
+        try:
+            conn = sqlite3.connect(self.db_path)
+            cursor = conn.cursor()
+            
+            cursor.execute('''
+                SELECT id, market_date, user_prediction, confidence, actual_result, is_correct, created_at
+                FROM user_predictions 
+                WHERE user_id = ? 
+                ORDER BY market_date DESC
+            ''', (user_id,))
+            results = cursor.fetchall()
+            conn.close()
+            
+            return results
+        except Exception as e:
+            print(f"[PredictionDatabase] Error getting user predictions: {str(e)}")
+            return []
+
