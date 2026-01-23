@@ -715,6 +715,14 @@ def show_main_app():
                                 else:
                                     st.warning("⚠️ Please enter a password")
                         
+                        with col2:
+                            if st.button("🗑️ Delete User", key=f"delete_user_{user['user_id']}", help="Delete this user and all their predictions"):
+                                if st.session_state.db.delete_user(user['user_id']):
+                                    st.success(f"✅ User '{user['username']}' deleted")
+                                    st.rerun()
+                                else:
+                                    st.error("❌ Failed to delete user")
+                        
                         st.divider()
                         st.write("**User Predictions:**")
                         

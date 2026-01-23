@@ -559,6 +559,28 @@ class PredictionDatabase:
             print(f"[PredictionDatabase] Error getting all users: {str(e)}")
             return []
     
+    def delete_user(self, user_id):
+        """Delete a user and all their predictions (admin function)"""
+        try:
+            conn = sqlite3.connect(self.db_path)
+            cursor = conn.cursor()
+            
+            # Delete user's predictions first
+            cursor.execute('DELETE FROM user_predictions WHERE user_id = ?', (user_id,))
+            
+            # Delete user's invite codes
+            cursor.execute('DELETE FROM invite_codes WHERE created_by_user_id = ?', (user_id,))
+            
+            # Delete user
+            cursor.execute('DELETE FROM users WHERE id = ?', (user_id,))
+            
+            conn.commit()
+            conn.close()
+            return True
+        except Exception as e:
+            print(f"[PredictionDatabase] Error deleting user: {str(e)}")
+            return False
+    
     def delete_prediction(self, prediction_id):
         """Delete a specific prediction"""
         try:
