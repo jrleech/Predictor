@@ -50,21 +50,57 @@ class PredictionDatabase:
                 )
             ''')
             
-            # User predictions table
-            cursor.execute('''
-                CREATE TABLE IF NOT EXISTS user_predictions (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    user_id INTEGER NOT NULL,
-                    market_date TEXT NOT NULL,
-                    user_prediction TEXT NOT NULL,
-                    confidence INTEGER,
-                    notes TEXT,
-                    actual_result TEXT,
-                    is_correct INTEGER,
-                    created_at TEXT NOT NULL,
-                    FOREIGN KEY (user_id) REFERENCES users(id)
-                )
-            ''')
+            # Check if user_predictions table exists and has user_id column
+            cursor.execute("PRAGMA table_info(user_predictions)")
+            columns = cursor.fetchall()
+            column_names = [col[1] for col in columns]
+            
+            if 'user_predictions' not in self._get_table_names(cursor):
+                # Create new table if it doesn't exist
+                cursor.execute('''
+                    CREATE TABLE user_predictions (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        user_id INTEGER NOT NULL,
+                        market_date TEXT NOT NULL,
+                        user_prediction TEXT NOT NULL,
+                        confidence INTEGER,
+                        notes TEXT,
+                        actual_result TEXT,
+                        is_correct INTEGER,
+                        created_at TEXT NOT NULL,
+                        FOREIGN KEY (user_id) REFERENCES users(id)
+                    )
+                ''')
+            elif 'user_id' not in column_names:
+                # Migrate old schema to new schema
+                print("[PredictionDatabase] Migrating old schema to new schema...")
+                cursor.execute("DROP TABLE IF EXISTS user_predictions_old")
+                cursor.execute("ALTER TABLE user_predictions RENAME TO user_predictions_old")
+                cursor.execute('''
+                    CREATE TABLE user_predictions (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        user_id INTEGER NOT NULL,
+                        market_date TEXT NOT NULL,
+                        user_prediction TEXT NOT NULL,
+                        confidence INTEGER,
+                        notes TEXT,
+                        actual_result TEXT,
+                        is_correct INTEGER,
+                        created_at TEXT NOT NULL,
+                        FOREIGN KEY (user_id) REFERENCES users(id)
+                    )
+                ''')
+                # Assign all old predictions to a default user (ID 1) or first user
+                cursor.execute("SELECT COUNT(*) FROM users")
+                if cursor.fetchone()[0] > 0:
+                    cursor.execute('''
+                        INSERT INTO user_predictions 
+                        (user_id, market_date, user_prediction, confidence, notes, actual_result, is_correct, created_at)
+                        SELECT 1, market_date, user_prediction, confidence, notes, actual_result, is_correct, created_at
+                        FROM user_predictions_old
+                    ''')
+                cursor.execute("DROP TABLE user_predictions_old")
+                print("[PredictionDatabase] Schema migration complete")
             
             # Invite codes table
             cursor.execute('''
@@ -87,6 +123,11 @@ class PredictionDatabase:
             import traceback
             traceback.print_exc()
             raise
+    
+    def _get_table_names(self, cursor):
+        """Get list of table names"""
+        cursor.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        return [row[0] for row in cursor.fetchall()]
     
     def hash_password(self, password):
         """Hash password"""
