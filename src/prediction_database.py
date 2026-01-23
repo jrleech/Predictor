@@ -502,6 +502,26 @@ class PredictionDatabase:
             print(f"[PredictionDatabase] Error resetting password: {str(e)}")
             return False
     
+    def reset_password_by_username(self, username, new_password):
+        """Reset a user's password by username (public password reset)"""
+        try:
+            conn = sqlite3.connect(self.db_path)
+            cursor = conn.cursor()
+            
+            password_hash = self.hash_password(new_password)
+            cursor.execute('UPDATE users SET password_hash = ? WHERE username = ?', (password_hash, username))
+            conn.commit()
+            
+            if cursor.rowcount > 0:
+                conn.close()
+                return True
+            else:
+                conn.close()
+                return False
+        except Exception as e:
+            print(f"[PredictionDatabase] Error resetting password: {str(e)}")
+            return False
+    
     def get_all_users_with_predictions(self):
         """Get all users and their predictions for admin view"""
         try:

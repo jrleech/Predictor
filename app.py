@@ -141,10 +141,11 @@ def show_login_page():
     st.title("📈 S&P 500 Market Predictor")
     st.write("AI-powered predictions • Multi-player competition • Track your streak")
     
-    col1, col2 = st.columns(2)
+    # Create tabs for Login, Register, and Password Reset
+    tab1, tab2, tab3 = st.tabs(["🔐 Login", "✨ Register", "🔑 Reset Password"])
     
-    with col1:
-        st.subheader("🔐 Login")
+    with tab1:
+        st.subheader("Login")
         login_username = st.text_input("Username", key="login_user")
         login_password = st.text_input("Password", type="password", key="login_pass")
         
@@ -161,8 +162,8 @@ def show_login_page():
             except Exception as e:
                 st.error(f"❌ Login error: {str(e)}")
     
-    with col2:
-        st.subheader("✨ Register")
+    with tab2:
+        st.subheader("Register")
         reg_username = st.text_input("Choose Username", key="reg_user")
         reg_password = st.text_input("Choose Password", type="password", key="reg_pass")
         invite_code = st.text_input("Invite Code (optional)", key="invite", help="Enter an invite code if you were invited to join")
@@ -196,6 +197,25 @@ def show_login_page():
                         st.error("❌ Username already exists")
                 except Exception as e:
                     st.error(f"❌ Registration error: {str(e)}")
+    
+    with tab3:
+        st.subheader("Reset Your Password")
+        reset_username = st.text_input("Enter your username", key="reset_user")
+        reset_password = st.text_input("Enter new password", type="password", key="reset_pass")
+        
+        if st.button("Reset Password", use_container_width=True):
+            if not reset_username or not reset_password:
+                st.error("❌ Username and password required")
+            elif len(reset_password) < 3:
+                st.error("❌ Password must be at least 3 characters")
+            else:
+                try:
+                    if st.session_state.db.reset_password_by_username(reset_username, reset_password):
+                        st.success("✅ Password reset successfully! You can now login with your new password.")
+                    else:
+                        st.error("❌ Username not found")
+                except Exception as e:
+                    st.error(f"❌ Password reset error: {str(e)}")
     
     st.divider()
     st.info("🎯 **How it works**: Make daily predictions of S&P 500 movement (UP/DOWN), track your accuracy, and compete on the leaderboard!")
