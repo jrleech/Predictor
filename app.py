@@ -19,6 +19,53 @@ import warnings
 
 warnings.filterwarnings('ignore')
 
+# Market holidays for 2025-2026
+MARKET_HOLIDAYS = {
+    # 2025
+    '2025-01-20',  # MLK Day
+    '2025-02-17',  # Presidents Day
+    '2025-03-17',  # St. Patrick's Day (observed by some markets)
+    '2025-04-18',  # Good Friday
+    '2025-05-26',  # Memorial Day
+    '2025-06-19',  # Juneteenth
+    '2025-07-04',  # Independence Day
+    '2025-09-01',  # Labor Day
+    '2025-11-27',  # Thanksgiving
+    '2025-11-28',  # Day after Thanksgiving
+    '2025-12-25',  # Christmas
+    # 2026
+    '2026-01-19',  # MLK Day
+    '2026-02-16',  # Presidents Day
+    '2026-03-17',  # St. Patrick's Day (observed)
+    '2026-04-03',  # Good Friday
+    '2026-05-25',  # Memorial Day
+    '2026-06-19',  # Juneteenth
+    '2026-07-03',  # Independence Day (observed)
+    '2026-09-07',  # Labor Day
+    '2026-11-26',  # Thanksgiving
+    '2026-11-27',  # Day after Thanksgiving
+    '2026-12-25',  # Christmas
+}
+
+def get_next_market_trading_day(start_date=None):
+    """Get the next market trading day (skip weekends and holidays)"""
+    if start_date is None:
+        start_date = datetime.now()
+    
+    next_day = start_date + timedelta(days=1)
+    
+    while True:
+        day_str = next_day.strftime("%Y-%m-%d")
+        # Check if weekend (5=Saturday, 6=Sunday)
+        is_weekend = next_day.weekday() >= 5
+        # Check if market holiday
+        is_holiday = day_str in MARKET_HOLIDAYS
+        
+        if not is_weekend and not is_holiday:
+            return day_str, next_day
+        
+        next_day += timedelta(days=1)
+
 # Add mobile-friendly CSS
 st.markdown("""
 <style>
@@ -253,14 +300,14 @@ def show_main_app():
     if option == "Make Prediction":
         st.header("🎯 Make Your Prediction")
         
-        today = datetime.now().strftime("%Y-%m-%d")
-        tomorrow = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
+        # Get next market trading day
+        market_date_str, market_date_obj = get_next_market_trading_day()
         
-        # Check if already made prediction today
-        existing_pred = st.session_state.db.get_prediction_by_market_date(st.session_state.user_id, tomorrow)
+        # Check if already made prediction for this market date
+        existing_pred = st.session_state.db.get_prediction_by_market_date(st.session_state.user_id, market_date_str)
         
         if existing_pred:
-            st.warning("⚠️ You've already made a prediction for tomorrow!")
+            st.warning("⚠️ You've already made a prediction for this market day!")
             pred_id, user_id, market_date, pred, confidence, notes, actual, is_correct, created = existing_pred
             
             col1, col2 = st.columns(2)
@@ -286,9 +333,10 @@ def show_main_app():
                 st.info("⏳ Waiting for market close (3 PM) to determine result...")
         
         else:
-            st.write(f"Make your prediction for **{tomorrow}** market movement")
-            st.write("You have until **8:30 AM tomorrow** to make your prediction")
-            st.write("Result will be determined at **3:00 PM tomorrow**")
+            day_name = market_date_obj.strftime("%A")
+            st.write(f"Make your prediction for **{market_date_str}** ({day_name}) market movement")
+            st.write("You have until **8:30 AM** on that day to make your prediction")
+            st.write("Result will be determined at **3:00 PM** on that day")
             
             st.divider()
             
@@ -311,7 +359,7 @@ def show_main_app():
                 try:
                     pred_id = st.session_state.db.add_prediction(
                         user_id=st.session_state.user_id,
-                        market_date=tomorrow,
+                        market_date=market_date_str,
                         user_prediction=prediction,
                         confidence=confidence,
                         notes=notes
