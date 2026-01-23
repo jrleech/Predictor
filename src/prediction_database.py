@@ -149,7 +149,7 @@ class PredictionDatabase:
         
         try:
             password_hash = self.hash_password(password)
-            created_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            created_at = datetime.now(ZoneInfo("America/Chicago")).strftime("%Y-%m-%d %H:%M:%S")
             
             cursor.execute('''
                 INSERT INTO users (username, password_hash, created_at)
@@ -194,7 +194,7 @@ class PredictionDatabase:
         cursor = conn.cursor()
         
         code = str(uuid.uuid4())[:8].upper()
-        created_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        created_at = datetime.now(ZoneInfo("America/Chicago")).strftime("%Y-%m-%d %H:%M:%S")
         
         cursor.execute('''
             INSERT INTO invite_codes (code, created_by_user_id, max_uses, created_at)
@@ -241,7 +241,7 @@ class PredictionDatabase:
         conn = sqlite3.connect(self.db_path)
         cursor = conn.cursor()
         
-        created_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        created_at = datetime.now(ZoneInfo("America/Chicago")).strftime("%Y-%m-%d %H:%M:%S")
         
         cursor.execute('''
             INSERT INTO user_predictions 

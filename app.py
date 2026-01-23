@@ -5,6 +5,7 @@ import sys
 import os
 import pandas as pd
 from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 import yfinance as yf
 
 # Add src to path
@@ -50,7 +51,7 @@ MARKET_HOLIDAYS = {
 def get_next_market_trading_day(start_date=None):
     """Get the next market trading day (skip weekends and holidays)"""
     if start_date is None:
-        start_date = datetime.now()
+        start_date = datetime.now(ZoneInfo("America/Chicago"))
     
     next_day = start_date + timedelta(days=1)
     
@@ -477,9 +478,9 @@ def show_main_app():
                 pred_id, user_id, market_date, user_pred, confidence, notes, actual, is_correct, created = pred
                 
                 market_datetime = datetime.strptime(market_date, "%Y-%m-%d")
-                market_close = market_datetime.replace(hour=15, minute=0)
+                market_close = market_datetime.replace(hour=15, minute=0, tzinfo=ZoneInfo("America/Chicago"))
                 
-                if datetime.now() > market_close:
+                if datetime.now(ZoneInfo("America/Chicago")) > market_close:
                     st.write(f"**{market_date}**: You predicted {user_pred}")
                     
                     col1, col2 = st.columns(2)
