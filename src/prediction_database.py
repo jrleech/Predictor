@@ -419,6 +419,31 @@ class PredictionDatabase:
             traceback.print_exc()
             raise
     
+    def db_connection(self):
+        """Get database connection"""
+        return sqlite3.connect(self.db_path)
+    
+    def get_all_predictions(self):
+        """Get all predictions from database"""
+        try:
+            conn = sqlite3.connect(self.db_path)
+            cursor = conn.cursor()
+            
+            cursor.execute('''
+                SELECT 
+                    id, user_id, market_date, user_prediction, confidence, 
+                    notes, actual_result, is_correct, created_at
+                FROM user_predictions
+                ORDER BY market_date DESC
+            ''')
+            
+            results = cursor.fetchall()
+            conn.close()
+            return results
+        except Exception as e:
+            print(f"Error getting all predictions: {e}")
+            return []
+    
     def get_leaderboard(self):
         """Get leaderboard of all users"""
         try:

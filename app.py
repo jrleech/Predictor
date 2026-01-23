@@ -1,4 +1,4 @@
-"""Streamlit web app for S&P 500 predictions with user accounts - v1.1"""
+"""Streamlit web app for S&P 500 predictions with user accounts - v2.0"""
 
 import streamlit as st
 import sys
@@ -7,16 +7,14 @@ import pandas as pd
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 import yfinance as yf
+import threading
+import time
+import warnings
 
 # Add src to path
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'src'))
 
-from data_fetcher import DataFetcher
-from feature_engineer import FeatureEngineer
-from model_trainer import ModelTrainer
-from predictor import Predictor
 from prediction_database import PredictionDatabase
-import warnings
 
 warnings.filterwarnings('ignore')
 
@@ -67,6 +65,84 @@ def get_next_market_trading_day(start_date=None):
         
         next_day += timedelta(days=1)
 
+def get_sp500_realtime():
+    """Get real-time S&P 500 data"""
+    try:
+        sp500 = yf.Ticker("^GSPC")
+        data = sp500.history(period="1d")
+        
+        if len(data) == 0:
+            return None
+        
+        latest = data.iloc[-1]
+        today_open = latest['Open']
+        current_price = latest['Close']
+        
+        # Calculate change
+        change = current_price - today_open
+        change_pct = (change / today_open) * 100
+        
+        return {
+            'price': current_price,
+            'open': today_open,
+            'change': change,
+            'change_pct': change_pct,
+            'is_up': change >= 0
+        }
+    except Exception as e:
+        print(f"Error fetching S&P 500 data: {e}")
+        return None
+
+def auto_verify_predictions(db):
+    """Auto-verify predictions at 3 PM"""
+    while True:
+        now = datetime.now(ZoneInfo("America/Chicago"))
+        
+        # Check if it's 3 PM (market close)
+        if now.hour == 15 and now.minute == 0:
+            try:
+                # Get today's date
+                today_str = now.strftime("%Y-%m-%d")
+                
+                # Check if today is a market day
+                is_weekend = now.weekday() >= 5
+                is_holiday = today_str in MARKET_HOLIDAYS
+                
+                if not is_weekend and not is_holiday:
+                    # Get S&P 500 data for today
+                    sp500 = yf.Ticker("^GSPC")
+                    data = sp500.history(period="1d")
+                    
+                    if len(data) > 0:
+                        latest = data.iloc[-1]
+                        today_open = latest['Open']
+                        today_close = latest['Close']
+                        
+                        # Determine if market was UP or DOWN
+                        actual_result = "UP" if today_close >= today_open else "DOWN"
+                        
+                        # Get all pending predictions for today
+                        all_predictions = db.get_all_predictions()
+                        
+                        for pred in all_predictions:
+                            pred_id, user_id, market_date, user_pred, confidence, notes, actual, is_correct, created = pred
+                            
+                            # Check if this prediction is for today and hasn't been verified yet
+                            if market_date == today_str and actual is None:
+                                is_correct_result = (user_pred == actual_result)
+                                db.update_result(pred_id, actual_result, is_correct_result)
+                                print(f"[Auto-Verify] Updated prediction {pred_id}: {user_pred} vs {actual_result} - {'CORRECT' if is_correct_result else 'INCORRECT'}")
+                        
+                        print(f"[Auto-Verify] Completed verification for {today_str}")
+            except Exception as e:
+                print(f"[Auto-Verify] Error: {e}")
+            
+            # Wait until next hour to avoid running multiple times
+            time.sleep(3600)
+        else:
+            # Check again in 30 seconds
+            time.sleep(30)
+
 # Add mobile-friendly CSS
 st.markdown("""
 <style>
@@ -114,6 +190,11 @@ if 'db' not in st.session_state:
     try:
         st.session_state.db = PredictionDatabase()
         print("[app.py] Database initialized successfully")
+        
+        # Start auto-verification thread
+        verification_thread = threading.Thread(target=auto_verify_predictions, args=(st.session_state.db,), daemon=True)
+        verification_thread.start()
+        print("[app.py] Auto-verification thread started")
     except Exception as e:
         st.error(f"❌ Database initialization error: {str(e)}")
         print(f"[app.py] Database init error: {str(e)}")
@@ -222,78 +303,39 @@ def show_login_page():
 
 
 
-# Load models
-@st.cache_resource
-def load_models():
-    """Load trained models"""
-    try:
-        data_fetcher = DataFetcher()
-        data = data_fetcher.load_data()
-        
-        # If no local data, fetch fresh data
-        if data is None or len(data) < 50:
-            st.info("📊 Fetching fresh market data...")
-            data = data_fetcher.fetch_data(days_back=1000)
-            if data is None or len(data) < 50:
-                st.error("❌ Unable to fetch sufficient market data. Please try again later.")
-                return None, None, None
-            
-            data_fetcher.add_daily_return()
-            data_fetcher.add_target_label()
-            data_fetcher.save_data()
-        
-        # Add returns if not present
-        if 'Daily_Return' not in data.columns:
-            data_fetcher.add_daily_return()
-        if 'Target' not in data.columns:
-            data_fetcher.add_target_label()
-        
-        data = data_fetcher.get_data()
-        
-        if data is None or len(data) < 50:
-            st.error("❌ Insufficient data after processing")
-            return None, None, None
-        
-        feature_engineer = FeatureEngineer()
-        data = feature_engineer.engineer_features(data)
-        
-        try:
-            X_train, X_test, y_train, y_test = feature_engineer.prepare_for_training(data)
-        except ValueError as ve:
-            st.error(f"❌ Data preparation error: {ve}")
-            return None, None, None
-        
-        model_trainer = ModelTrainer()
-        model_trainer.load_models()
-        
-        # If models don't exist locally, train them
-        if model_trainer.rf_model is None or model_trainer.svm_model is None:
-            st.info("🤖 Training models for first time...")
-            try:
-                model_trainer.train_all_models(X_train, y_train, X_test, y_test)
-                model_trainer.save_models()
-                st.success("✅ Models trained and cached!")
-            except Exception as train_error:
-                st.error(f"❌ Model training error: {train_error}")
-                return None, None, None
-        
-        predictor = Predictor(
-            rf_model=model_trainer.rf_model,
-            svm_model=model_trainer.svm_model,
-            nn_model=model_trainer.nn_model,
-            scaler=feature_engineer.scaler
-        )
-        
-        return predictor, data, feature_engineer
-    except Exception as e:
-        st.error(f"❌ Error loading models: {str(e)}")
-        return None, None, None
-
-
 # Main app
 def show_main_app():
     """Show main application"""
     st.title(f"📈 S&P 500 Market Predictor")
+    
+    # Real-time S&P 500 display
+    sp500_data = get_sp500_realtime()
+    
+    if sp500_data:
+        col1, col2, col3 = st.columns(3)
+        
+        with col1:
+            if sp500_data['is_up']:
+                st.markdown(f"""
+                <div style='text-align: center; padding: 15px; background-color: #90EE90; border-radius: 10px;'>
+                    <h3 style='color: green; margin: 0;'>🟢 UP</h3>
+                    <p style='margin: 0; font-size: 14px;'>+{sp500_data['change_pct']:.2f}%</p>
+                </div>
+                """, unsafe_allow_html=True)
+            else:
+                st.markdown(f"""
+                <div style='text-align: center; padding: 15px; background-color: #FFB6C6; border-radius: 10px;'>
+                    <h3 style='color: red; margin: 0;'>🔴 DOWN</h3>
+                    <p style='margin: 0; font-size: 14px;'>{sp500_data['change_pct']:.2f}%</p>
+                </div>
+                """, unsafe_allow_html=True)
+        
+        with col2:
+            st.metric("Current Price", f"${sp500_data['price']:.2f}", f"{sp500_data['change_pct']:+.2f}%")
+        
+        with col3:
+            st.metric("Today's Open", f"${sp500_data['open']:.2f}")
+    
     st.write(f"Welcome, **{st.session_state.username}**!")
     
     # Sidebar with navigation and logout
@@ -301,13 +343,7 @@ def show_main_app():
         st.header(f"👤 {st.session_state.username}")
         
         # Build navigation options
-        nav_options = ["Make Prediction", "My Predictions", "Leaderboard", "AI Model", "Invite Friends", "Train New Model"]
-        
-        # Add Admin option if user is admin
-        if st.session_state.db.is_admin(st.session_state.user_id):
-            nav_options.insert(5, "🔧 Admin Panel")
-        
-        nav_options.append("Logout")
+        nav_options = ["Make Prediction", "My Predictions", "Leaderboard", "Invite Friends", "Logout"]
         
         option = st.radio("Navigation", nav_options)
         
@@ -483,47 +519,51 @@ def show_main_app():
             
             pred_df = pd.DataFrame(pred_data)
             st.dataframe(pred_df, use_container_width=True, hide_index=True)
-        
-        # Update results
-        st.divider()
-        st.subheader("🔄 Update Results")
-        
-        all_preds = st.session_state.db.get_user_predictions(st.session_state.user_id)
-        pending = [p for p in all_preds if p[6] is None]
-        
-        if len(pending) > 0:
-            st.write(f"Found {len(pending)} pending predictions")
-            
-            for pred in pending:
-                pred_id, user_id, market_date, user_pred, confidence, notes, actual, is_correct, created = pred
-                
-                market_datetime = datetime.strptime(market_date, "%Y-%m-%d")
-                market_close = market_datetime.replace(hour=15, minute=0, tzinfo=ZoneInfo("America/Chicago"))
-                
-                if datetime.now(ZoneInfo("America/Chicago")) > market_close:
-                    st.write(f"**{market_date}**: You predicted {user_pred}")
-                    
-                    col1, col2 = st.columns(2)
-                    with col1:
-                        actual_result = st.radio(
-                            f"What was the actual result for {market_date}?",
-                            ["UP", "DOWN"],
-                            key=f"result_{pred_id}"
-                        )
-                    
-                    with col2:
-                        if st.button(f"✅ Confirm", key=f"confirm_{pred_id}"):
-                            is_correct = (actual_result == user_pred)
-                            st.session_state.db.update_result(pred_id, actual_result, is_correct)
-                            st.success("Result updated!")
-                            st.rerun()
-                    st.divider()
-        else:
-            st.info("No pending predictions to update")
     
     elif option == "Leaderboard":
         st.header("🏆 Leaderboard")
         
+        # Get next market date
+        market_date_str, _ = get_next_market_trading_day()
+        
+        # Get all predictions for today
+        today_str = datetime.now(ZoneInfo("America/Chicago")).strftime("%Y-%m-%d")
+        all_predictions = st.session_state.db.get_all_predictions()
+        today_preds = [p for p in all_predictions if p[2] == today_str]
+        
+        if len(today_preds) > 0:
+            st.subheader(f"📅 Today's Predictions ({today_str})")
+            
+            today_data = []
+            for pred in today_preds:
+                pred_id, user_id, market_date, user_pred, confidence, notes, actual, is_correct, created = pred
+                
+                # Get username
+                conn = st.session_state.db.db_connection()
+                cursor = conn.cursor()
+                cursor.execute('SELECT username FROM users WHERE id = ?', (user_id,))
+                result = cursor.fetchone()
+                conn.close()
+                
+                username = result[0] if result else "Unknown"
+                
+                status = "✅ CORRECT" if is_correct else ("❌ WRONG" if is_correct is False else "⏳ Pending")
+                
+                today_data.append({
+                    'Player': username,
+                    'Prediction': f"📊 {user_pred}",
+                    'Confidence': f"{confidence}%",
+                    'Result': actual or "-",
+                    'Status': status,
+                })
+            
+            today_df = pd.DataFrame(today_data)
+            st.dataframe(today_df, use_container_width=True, hide_index=True)
+            
+            st.divider()
+        
+        # Overall leaderboard
+        st.subheader("🏅 Overall Leaderboard")
         leaderboard = st.session_state.db.get_leaderboard()
         
         if len(leaderboard) == 0:
@@ -569,190 +609,6 @@ def show_main_app():
             st.code(st.session_state.generated_code, language="text")
             st.write("They can paste this code when registering to join your group!")
     
-    elif option == "AI Model":
-        st.header("🤖 AI Model Prediction")
-        
-        predictor, data, feature_engineer = load_models()
-        
-        if predictor is None:
-            st.warning("⚠️ Models not ready yet...")
-        else:
-            if st.button("🎯 Get AI Prediction", use_container_width=True):
-                try:
-                    recent_data = data.tail(1)
-                    features = feature_engineer.features_list
-                    X_latest = recent_data[features].values
-                    X_scaled = feature_engineer.scaler.transform(X_latest)
-                    
-                    prediction = predictor.predict_single(X_scaled)
-                    st.session_state.last_prediction = prediction
-                except Exception as e:
-                    st.error(f"Error: {e}")
-            
-            if hasattr(st.session_state, 'last_prediction'):
-                pred = st.session_state.last_prediction
-                
-                col1, col2 = st.columns(2)
-                
-                with col1:
-                    if pred['prediction_label'] == 'GREEN':
-                        st.markdown("""
-                        <div style='text-align: center; padding: 20px; background-color: #90EE90; border-radius: 10px;'>
-                            <h1>🟢 GREEN DAY</h1>
-                        </div>
-                        """, unsafe_allow_html=True)
-                    else:
-                        st.markdown("""
-                        <div style='text-align: center; padding: 20px; background-color: #FFB6C6; border-radius: 10px;'>
-                            <h1>🔴 RED DAY</h1>
-                        </div>
-                        """, unsafe_allow_html=True)
-                
-                with col2:
-                    st.metric("Confidence", f"{pred['confidence']:.1%}")
-                
-                st.subheader("📊 Detailed Metrics")
-                metrics_data = {
-                    'Metric': ['Market Probability', 'Model Confidence', 'RF Confidence', 'SVM Confidence'],
-                    'Value': [
-                        f"{pred['average_probability']:.2%}",
-                        f"{pred['confidence']:.2%}",
-                        f"{pred['rf_confidence']:.2%}" if pred['rf_confidence'] else "N/A",
-                        f"{pred['svm_confidence']:.2%}" if pred['svm_confidence'] else "N/A"
-                    ]
-                }
-                
-                metrics_df = pd.DataFrame(metrics_data)
-                st.dataframe(metrics_df, use_container_width=True, hide_index=True)
-    
-    elif option == "Train New Model":
-        st.header("🚀 Train New Model")
-        
-        st.write("Fetch fresh data and retrain all models")
-        
-        days_back = st.slider("Days of historical data:", 100, 1000, 500, 50)
-        
-        if st.button("🎯 Start Training", use_container_width=True):
-            with st.spinner("Fetching data..."):
-                data_fetcher = DataFetcher()
-                data = data_fetcher.fetch_data(days_back=days_back)
-                
-                if data is None:
-                    st.error("Failed to fetch data")
-                else:
-                    data_fetcher.add_daily_return()
-                    data_fetcher.add_target_label()
-                    data = data_fetcher.get_data()
-                    data_fetcher.save_data()
-                    
-                    with st.spinner("Engineering features..."):
-                        feature_engineer = FeatureEngineer()
-                        data = feature_engineer.engineer_features(data)
-                    
-                    with st.spinner("Preparing data..."):
-                        X_train, X_test, y_train, y_test = feature_engineer.prepare_for_training(data)
-                    
-                    with st.spinner("Training models..."):
-                        model_trainer = ModelTrainer()
-                        model_trainer.train_all_models(X_train, y_train, X_test, y_test)
-                        model_trainer.save_models()
-                    
-                    st.success("✅ Models trained!")
-                    
-                    st.subheader("📊 Performance")
-                    metrics = model_trainer.get_metrics()
-                    
-                    for model_name, scores in metrics.items():
-                        st.write(f"**{model_name}**")
-                        col1, col2, col3, col4 = st.columns(4)
-                        col1.metric("Accuracy", f"{scores['accuracy']:.2%}")
-                        col2.metric("Precision", f"{scores['precision']:.2%}")
-                        col3.metric("Recall", f"{scores['recall']:.2%}")
-                        col4.metric("F1-Score", f"{scores['f1']:.2%}")
-    
-    elif option == "🔧 Admin Panel":
-        if not st.session_state.db.is_admin(st.session_state.user_id):
-            st.error("❌ You don't have admin access")
-        else:
-            st.header("🔧 Admin Panel")
-            st.write("Manage users and their predictions")
-            
-            st.divider()
-            st.subheader("👥 All Users")
-            
-            users = st.session_state.db.get_all_users_with_predictions()
-            
-            if len(users) == 0:
-                st.info("No users found")
-            else:
-                for user in users:
-                    with st.expander(f"👤 {user['username']} - {user['total_predictions']} predictions ({user['accuracy']:.0f}% accuracy)"):
-                        st.write(f"**User ID:** {user['user_id']}")
-                        st.write(f"**Created:** {user['created_at']}")
-                        
-                        col1, col2, col3 = st.columns(3)
-                        col1.metric("Total Predictions", user['total_predictions'])
-                        col2.metric("Correct", user['correct'])
-                        col3.metric("Accuracy", f"{user['accuracy']:.1f}%")
-                        
-                        st.divider()
-                        st.write("**User Management:**")
-                        
-                        col1, col2 = st.columns(2)
-                        with col1:
-                            new_password = st.text_input(
-                                "Reset Password",
-                                key=f"pwd_reset_{user['user_id']}",
-                                placeholder="Enter new temporary password",
-                                type="password"
-                            )
-                            if st.button("🔑 Reset Password", key=f"reset_btn_{user['user_id']}"):
-                                if new_password:
-                                    if st.session_state.db.reset_user_password(user['user_id'], new_password):
-                                        st.success(f"✅ Password reset for {user['username']}")
-                                    else:
-                                        st.error("❌ Failed to reset password")
-                                else:
-                                    st.warning("⚠️ Please enter a password")
-                        
-                        with col2:
-                            if st.button("🗑️ Delete User", key=f"delete_user_{user['user_id']}", help="Delete this user and all their predictions"):
-                                if st.session_state.db.delete_user(user['user_id']):
-                                    st.success(f"✅ User '{user['username']}' deleted")
-                                    st.rerun()
-                                else:
-                                    st.error("❌ Failed to delete user")
-                        
-                        st.divider()
-                        st.write("**User Predictions:**")
-                        
-                        user_preds = st.session_state.db.get_user_predictions_admin(user['user_id'])
-                        
-                        if len(user_preds) == 0:
-                            st.write("No predictions")
-                        else:
-                            for pred in user_preds:
-                                pred_id, market_date, prediction, confidence, actual, is_correct, created = pred
-                                
-                                status = "✅" if is_correct else ("❌" if is_correct is False else "⏳")
-                                if actual is None:
-                                    status_text = "Pending"
-                                elif is_correct:
-                                    status_text = "Correct"
-                                else:
-                                    status_text = "Incorrect"
-                                
-                                col1, col2, col3, col4, col5 = st.columns([2, 1.5, 1, 1.5, 1])
-                                col1.write(f"{market_date}")
-                                col2.write(f"Pred: {prediction}")
-                                col3.write(f"Conf: {confidence}%")
-                                col4.write(f"Result: {actual or '-'}")
-                                
-                                if col5.button("🗑️ Delete", key=f"del_{pred_id}"):
-                                    if st.session_state.db.delete_prediction(pred_id):
-                                        st.success(f"Deleted prediction {pred_id}")
-                                        st.rerun()
-
 
 # Main app logic
 if st.session_state.user_id is None:
@@ -762,4 +618,4 @@ else:
 
 # Footer
 st.divider()
-st.caption("🤖 Powered by ML | 👥 Multi-user competitive predictions")
+st.caption("📈 S&P 500 Market Predictor | Multi-user competitive predictions")
