@@ -30,7 +30,6 @@ class PredictionDatabase:
         
         print(f"[PredictionDatabase] Initializing with db_path: {self.db_path}")
         self.init_database()
-        print(f"[PredictionDatabase] Methods available: {[m for m in dir(self) if not m.startswith('_')]}")
     
     def init_database(self):
         """Create tables if they don't exist"""
