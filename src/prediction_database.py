@@ -9,13 +9,15 @@ import hashlib
 
 
 class PredictionDatabase:
-    """Manages user predictions in SQLite database"""
+    """Manages user predictions in SQLite database with multi-user support"""
     
     def __init__(self, db_path="data/predictions.db"):
         """Initialize database"""
-        os.makedirs(os.path.dirname(db_path), exist_ok=True)
+        os.makedirs(os.path.dirname(db_path) or ".", exist_ok=True)
         self.db_path = db_path
+        print(f"[PredictionDatabase] Initializing with db_path: {self.db_path}")
         self.init_database()
+        print(f"[PredictionDatabase] Methods available: {[m for m in dir(self) if not m.startswith('_')]}")
     
     def init_database(self):
         """Create tables if they don't exist"""
