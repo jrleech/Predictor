@@ -4,17 +4,22 @@ import streamlit as st
 import sys
 import os
 import pandas as pd
+import numpy as np
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 import yfinance as yf
 import threading
 import time
 import warnings
+import joblib
 
 # Add src to path
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'src'))
 
 from prediction_database import PredictionDatabase
+from data_fetcher import DataFetcher
+from feature_engineer import FeatureEngineer
+from predictor import Predictor
 
 warnings.filterwarnings('ignore')
 
@@ -143,6 +148,50 @@ def auto_verify_predictions(db):
             # Check again in 30 seconds
             time.sleep(30)
 
+def get_ai_prediction(market_date_str):
+    """Get AI prediction for a specific market date"""
+    try:
+        # Load trained models
+        rf_model = joblib.load("models/random_forest.pkl")
+        svm_model = joblib.load("models/svm.pkl")
+        
+        # Fetch historical data
+        fetcher = DataFetcher()
+        historical_data = fetcher.fetch_data(days=500)
+        
+        if historical_data is None or len(historical_data) == 0:
+            return None, None
+        
+        # Engineer features
+        engineer = FeatureEngineer()
+        features_df = engineer.engineer_features(historical_data)
+        
+        if features_df is None or len(features_df) == 0:
+            return None, None
+        
+        # Load scaler and prepare features
+        scaler = joblib.load("models/scaler.pkl") if os.path.exists("models/scaler.pkl") else None
+        
+        # Get latest features for prediction
+        X_latest = features_df.iloc[-1:].values
+        
+        if scaler:
+            X_latest = scaler.transform(X_latest)
+        
+        # Create predictor and get ensemble prediction
+        predictor = Predictor(rf_model=rf_model, svm_model=svm_model, scaler=scaler)
+        result = predictor.ensemble_prediction(X_latest)
+        
+        if result:
+            prediction = "UP" if result['ensemble_prediction'] == 1 else "DOWN"
+            confidence = int(result['ensemble_confidence'] * 100)
+            return prediction, confidence
+        
+        return None, None
+    except Exception as e:
+        print(f"[AI Prediction] Error: {str(e)}")
+        return None, None
+
 # Add mobile-friendly CSS
 st.markdown("""
 <style>
@@ -190,6 +239,10 @@ if 'db' not in st.session_state:
     try:
         st.session_state.db = PredictionDatabase()
         print("[app.py] Database initialized successfully")
+        
+        # Ensure AI user exists
+        st.session_state.db.ensure_ai_user()
+        print("[app.py] AI user ensured")
         
         # Start auto-verification thread
         verification_thread = threading.Thread(target=auto_verify_predictions, args=(st.session_state.db,), daemon=True)
@@ -343,7 +396,7 @@ def show_main_app():
         st.header(f"👤 {st.session_state.username}")
         
         # Build navigation options
-        nav_options = ["Make Prediction", "My Predictions", "Leaderboard", "Invite Friends", "Logout"]
+        nav_options = ["Make Prediction", "My Predictions", "All Predictions", "Leaderboard", "Invite Friends", "Logout"]
         
         option = st.radio("Navigation", nav_options)
         
@@ -440,6 +493,23 @@ def show_main_app():
             
             st.divider()
             
+            # Show AI prediction
+            st.subheader("🤖 AI Model Prediction")
+            ai_pred, ai_conf = get_ai_prediction(market_date_str)
+            
+            if ai_pred and ai_conf:
+                col1, col2, col3 = st.columns(3)
+                with col1:
+                    st.metric("AI Prediction", f"📊 {ai_pred}")
+                with col2:
+                    st.metric("AI Confidence", f"{ai_conf}%")
+                with col3:
+                    st.metric("Direction", "📈 BULLISH" if ai_pred == "UP" else "📉 BEARISH")
+            else:
+                st.warning("⚠️ AI model not ready. Please check back soon.")
+            
+            st.divider()
+            
             # Prediction form
             col1, col2 = st.columns(2)
             
@@ -520,6 +590,77 @@ def show_main_app():
             pred_df = pd.DataFrame(pred_data)
             st.dataframe(pred_df, use_container_width=True, hide_index=True)
     
+    elif option == "All Predictions":
+        st.header("📋 All Predictions History")
+        
+        st.write("Compare predictions across all users and see what everyone predicted")
+        
+        st.divider()
+        
+        # Get all predictions
+        all_predictions = st.session_state.db.get_all_predictions()
+        
+        if len(all_predictions) == 0:
+            st.info("No predictions yet.")
+        else:
+            # Create a more detailed view grouping by date
+            predictions_by_date = {}
+            for pred in all_predictions:
+                pred_id, user_id, market_date, user_pred, confidence, notes, actual, is_correct, created = pred
+                
+                if market_date not in predictions_by_date:
+                    predictions_by_date[market_date] = []
+                
+                # Get username
+                conn = st.session_state.db.db_connection()
+                cursor = conn.cursor()
+                cursor.execute('SELECT username FROM users WHERE id = ?', (user_id,))
+                result = cursor.fetchone()
+                conn.close()
+                
+                username = result[0] if result else "Unknown"
+                
+                if actual is None:
+                    status = "⏳ Pending"
+                else:
+                    status = "✅ CORRECT" if is_correct else "❌ WRONG"
+                
+                predictions_by_date[market_date].append({
+                    'Player': username,
+                    'Prediction': user_pred,
+                    'Confidence': f"{confidence}%",
+                    'Actual Result': actual or "-",
+                    'Status': status,
+                    'Notes': notes or ""
+                })
+            
+            # Display predictions sorted by date (newest first)
+            for date in sorted(predictions_by_date.keys(), reverse=True):
+                st.subheader(f"📅 {date}")
+                
+                date_preds = predictions_by_date[date]
+                date_df = pd.DataFrame(date_preds)
+                st.dataframe(date_df, use_container_width=True, hide_index=True)
+                
+                # Show summary for this date if results are in
+                if date_preds[0]['Actual Result'] != "-":
+                    actual_result = date_preds[0]['Actual Result']
+                    correct_count = sum(1 for p in date_preds if p['Status'] == "✅ CORRECT")
+                    wrong_count = sum(1 for p in date_preds if p['Status'] == "❌ WRONG")
+                    
+                    col1, col2, col3, col4 = st.columns(4)
+                    with col1:
+                        st.metric("Actual Result", f"📈 {actual_result}")
+                    with col2:
+                        st.metric("✅ Correct", correct_count)
+                    with col3:
+                        st.metric("❌ Wrong", wrong_count)
+                    with col4:
+                        accuracy = (correct_count / len(date_preds) * 100) if len(date_preds) > 0 else 0
+                        st.metric("📊 Accuracy", f"{accuracy:.1f}%")
+                
+                st.divider()
+    
     elif option == "Leaderboard":
         st.header("🏆 Leaderboard")
         
@@ -561,6 +702,23 @@ def show_main_app():
             st.dataframe(today_df, use_container_width=True, hide_index=True)
             
             st.divider()
+        
+        # Show AI prediction for today
+        st.subheader("🤖 AI Model's Today Prediction")
+        ai_pred, ai_conf = get_ai_prediction(today_str)
+        
+        if ai_pred and ai_conf:
+            col1, col2, col3 = st.columns(3)
+            with col1:
+                st.metric("AI Prediction", f"📊 {ai_pred}")
+            with col2:
+                st.metric("AI Confidence", f"{ai_conf}%")
+            with col3:
+                st.metric("Direction", "📈 BULLISH" if ai_pred == "UP" else "📉 BEARISH")
+        else:
+            st.warning("⚠️ AI model not ready yet.")
+        
+        st.divider()
         
         # Overall leaderboard
         st.subheader("🏅 Overall Leaderboard")

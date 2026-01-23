@@ -640,4 +640,77 @@ class PredictionDatabase:
         except Exception as e:
             print(f"[PredictionDatabase] Error getting user predictions: {str(e)}")
             return []
+    
+    def ensure_ai_user(self):
+        """Ensure AI user exists in database, create if not"""
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        
+        try:
+            cursor.execute('SELECT id FROM users WHERE username = ?', ('🤖 AI Predictor',))
+            result = cursor.fetchone()
+            
+            if result:
+                return result[0]
+            else:
+                # Create AI user
+                created_at = datetime.now(ZoneInfo("America/Chicago")).strftime("%Y-%m-%d %H:%M:%S")
+                cursor.execute('''
+                    INSERT INTO users (username, password_hash, created_at)
+                    VALUES (?, ?, ?)
+                ''', ('🤖 AI Predictor', 'ai_predictor_no_password', created_at))
+                conn.commit()
+                ai_user_id = cursor.lastrowid
+                return ai_user_id
+        except Exception as e:
+            print(f"[PredictionDatabase] Error ensuring AI user: {str(e)}")
+            return None
+        finally:
+            conn.close()
+    
+    def add_ai_prediction(self, market_date, prediction, confidence=75):
+        """Add AI prediction to database"""
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        
+        try:
+            # Get or create AI user
+            ai_user_id = self.ensure_ai_user()
+            
+            # Check if AI already has prediction for this date
+            cursor.execute('''
+                SELECT id FROM user_predictions 
+                WHERE user_id = ? AND market_date = ?
+            ''', (ai_user_id, market_date))
+            
+            if cursor.fetchone():
+                # Already predicted for this date
+                return False
+            
+            created_at = datetime.now(ZoneInfo("America/Chicago")).strftime("%Y-%m-%d %H:%M:%S")
+            
+            cursor.execute('''
+                INSERT INTO user_predictions (user_id, market_date, user_prediction, confidence, notes, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+            ''', (ai_user_id, market_date, prediction, confidence, 'AI Model Prediction', created_at))
+            
+            conn.commit()
+            return True
+        except Exception as e:
+            print(f"[PredictionDatabase] Error adding AI prediction: {str(e)}")
+            return False
+        finally:
+            conn.close()
+    
+    def get_ai_user_id(self):
+        """Get AI user ID"""
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        
+        try:
+            cursor.execute('SELECT id FROM users WHERE username = ?', ('🤖 AI Predictor',))
+            result = cursor.fetchone()
+            return result[0] if result else None
+        finally:
+            conn.close()
 
