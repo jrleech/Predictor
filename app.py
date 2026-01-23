@@ -126,6 +126,10 @@ def auto_verify_predictions(db):
                         # Determine if market was UP or DOWN
                         actual_result = "UP" if today_close >= today_open else "DOWN"
                         
+                        # Store the market result for today
+                        db.store_market_result(today_str, actual_result, today_open, today_close)
+                        print(f"[Auto-Verify] Stored market result for {today_str}: {actual_result}")
+                        
                         # Get all pending predictions for today
                         all_predictions = db.get_all_predictions()
                         
@@ -661,7 +665,6 @@ def show_main_app():
                     'Confidence': f"{confidence}%",
                     'Actual Result': actual or "-",
                     'Status': status,
-                    'Notes': notes or ""
                 })
             
             # Display predictions sorted by date (newest first)

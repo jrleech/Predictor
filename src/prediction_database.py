@@ -125,6 +125,18 @@ class PredictionDatabase:
                 )
             ''')
             
+            # Market results table to store daily UP/DOWN results
+            cursor.execute('''
+                CREATE TABLE IF NOT EXISTS market_results (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    market_date TEXT UNIQUE NOT NULL,
+                    actual_result TEXT NOT NULL,
+                    open_price REAL,
+                    close_price REAL,
+                    created_at TEXT NOT NULL
+                )
+            ''')
+            
             conn.commit()
             conn.close()
             print(f"[PredictionDatabase] Database tables initialized at {self.db_path}")
@@ -709,6 +721,39 @@ class PredictionDatabase:
         
         try:
             cursor.execute('SELECT id FROM users WHERE username = ?', ('🤖 AI Predictor',))
+            result = cursor.fetchone()
+            return result[0] if result else None
+        finally:
+            conn.close()
+    
+    def store_market_result(self, market_date, actual_result, open_price=None, close_price=None):
+        """Store the actual market result for a date (UP or DOWN)"""
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        
+        try:
+            created_at = datetime.now(ZoneInfo("America/Chicago")).strftime("%Y-%m-%d %H:%M:%S")
+            
+            cursor.execute('''
+                INSERT OR REPLACE INTO market_results (market_date, actual_result, open_price, close_price, created_at)
+                VALUES (?, ?, ?, ?, ?)
+            ''', (market_date, actual_result, open_price, close_price, created_at))
+            
+            conn.commit()
+            return True
+        except Exception as e:
+            print(f"[PredictionDatabase] Error storing market result: {str(e)}")
+            return False
+        finally:
+            conn.close()
+    
+    def get_market_result(self, market_date):
+        """Get the actual market result for a date"""
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        
+        try:
+            cursor.execute('SELECT actual_result FROM market_results WHERE market_date = ?', (market_date,))
             result = cursor.fetchone()
             return result[0] if result else None
         finally:
