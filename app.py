@@ -705,6 +705,47 @@ def show_main_app():
         all_predictions = st.session_state.db.get_all_predictions()
         today_preds = [p for p in all_predictions if p[2] == today_str]
         
+        # Check if today's result is already stored
+        stored_result = st.session_state.db.get_market_result(today_str)
+        
+        # Manual result entry section
+        st.subheader(f"📊 Update Market Result for {today_str}")
+        
+        if stored_result:
+            st.success(f"✅ Market result already recorded: **{stored_result}**")
+        else:
+            st.warning("⚠️ Market result not yet recorded")
+        
+        # Show button to update result
+        col1, col2 = st.columns(2)
+        
+        with col1:
+            result_choice = st.radio("Market went:", ["UP", "DOWN"], key="market_result_choice")
+        
+        with col2:
+            if st.button("📈 Update Market Result", use_container_width=True):
+                # Store the market result
+                st.session_state.db.store_market_result(today_str, result_choice)
+                
+                # Get all predictions for today and update them
+                all_predictions = st.session_state.db.get_all_predictions()
+                today_preds = [p for p in all_predictions if p[2] == today_str]
+                
+                updated_count = 0
+                for pred in today_preds:
+                    pred_id, user_id, market_date, user_pred, confidence, notes, actual, is_correct, created = pred
+                    
+                    # Only update if not already updated
+                    if actual is None:
+                        is_correct_result = (user_pred == result_choice)
+                        st.session_state.db.update_result(pred_id, result_choice, is_correct_result)
+                        updated_count += 1
+                
+                st.success(f"✅ Market result updated to **{result_choice}**! Updated {updated_count} predictions.")
+                st.rerun()
+        
+        st.divider()
+        
         # Filter to only show verified predictions (not pending)
         verified_preds = [p for p in today_preds if p[6] is not None]
         
