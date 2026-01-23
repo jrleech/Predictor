@@ -89,8 +89,18 @@ def load_models():
     """Load trained models"""
     try:
         data_fetcher = DataFetcher()
-        data_fetcher.load_data()
-        data = data_fetcher.get_data()
+        data = data_fetcher.load_data()
+        
+        # If no local data, fetch fresh data
+        if data is None:
+            st.warning("⚠️ Fetching fresh market data...")
+            data = data_fetcher.fetch_data(days_back=500)
+            if data is None:
+                st.error("Failed to fetch data")
+                return None, None, None
+        
+        data_fetcher.add_daily_return()
+        data_fetcher.add_target_label()
         
         feature_engineer = FeatureEngineer()
         data = feature_engineer.engineer_features(data)
@@ -98,6 +108,12 @@ def load_models():
         
         model_trainer = ModelTrainer()
         model_trainer.load_models()
+        
+        # If models don't exist locally, train them
+        if model_trainer.rf_model is None or model_trainer.svm_model is None:
+            st.warning("⚠️ Training models for first time...")
+            model_trainer.train_all_models(X_train, y_train, X_test, y_test)
+            model_trainer.save_models()
         
         predictor = Predictor(
             rf_model=model_trainer.rf_model,
