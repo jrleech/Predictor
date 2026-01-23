@@ -1,4 +1,4 @@
-"""Streamlit web app for S&P 500 predictions with user accounts"""
+"""Streamlit web app for S&P 500 predictions with user accounts - v1.1"""
 
 import streamlit as st
 import sys
