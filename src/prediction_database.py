@@ -487,6 +487,21 @@ class PredictionDatabase:
         except Exception as e:
             print(f"[PredictionDatabase] Error setting admin: {str(e)}")
     
+    def reset_user_password(self, user_id, new_password):
+        """Reset a user's password (admin function)"""
+        try:
+            conn = sqlite3.connect(self.db_path)
+            cursor = conn.cursor()
+            
+            password_hash = self.hash_password(new_password)
+            cursor.execute('UPDATE users SET password_hash = ? WHERE id = ?', (password_hash, user_id))
+            conn.commit()
+            conn.close()
+            return True
+        except Exception as e:
+            print(f"[PredictionDatabase] Error resetting password: {str(e)}")
+            return False
+    
     def get_all_users_with_predictions(self):
         """Get all users and their predictions for admin view"""
         try:

@@ -676,6 +676,26 @@ def show_main_app():
                         col3.metric("Accuracy", f"{user['accuracy']:.1f}%")
                         
                         st.divider()
+                        st.write("**User Management:**")
+                        
+                        col1, col2 = st.columns(2)
+                        with col1:
+                            new_password = st.text_input(
+                                "Reset Password",
+                                key=f"pwd_reset_{user['user_id']}",
+                                placeholder="Enter new temporary password",
+                                type="password"
+                            )
+                            if st.button("🔑 Reset Password", key=f"reset_btn_{user['user_id']}"):
+                                if new_password:
+                                    if st.session_state.db.reset_user_password(user['user_id'], new_password):
+                                        st.success(f"✅ Password reset for {user['username']}")
+                                    else:
+                                        st.error("❌ Failed to reset password")
+                                else:
+                                    st.warning("⚠️ Please enter a password")
+                        
+                        st.divider()
                         st.write("**User Predictions:**")
                         
                         user_preds = st.session_state.db.get_user_predictions_admin(user['user_id'])
