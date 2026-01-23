@@ -746,6 +746,28 @@ def show_main_app():
         
         st.divider()
         
+        # Show AI prediction for next market day
+        st.subheader("🤖 AI Prediction for Next Market Day")
+        
+        # Get next market date
+        next_market_date_str, _ = get_next_market_trading_day()
+        
+        if st.button("🔮 Get AI Prediction for " + next_market_date_str, use_container_width=True):
+            ai_pred, ai_conf = get_ai_prediction(next_market_date_str)
+            
+            if ai_pred and ai_conf:
+                col1, col2, col3 = st.columns(3)
+                with col1:
+                    st.metric("AI Prediction", f"📊 {ai_pred}")
+                with col2:
+                    st.metric("AI Confidence", f"{ai_conf}%")
+                with col3:
+                    st.metric("Direction", "📈 BULLISH" if ai_pred == "UP" else "📉 BEARISH")
+            else:
+                st.warning("⚠️ Could not generate AI prediction at this time.")
+        
+        st.divider()
+        
         # Filter to only show verified predictions (not pending)
         verified_preds = [p for p in today_preds if p[6] is not None]
         
