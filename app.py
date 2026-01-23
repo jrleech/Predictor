@@ -63,7 +63,11 @@ st.set_page_config(
 
 # Initialize session state
 if 'db' not in st.session_state:
-    st.session_state.db = PredictionDatabase()
+    try:
+        st.session_state.db = PredictionDatabase()
+    except Exception as e:
+        st.error(f"❌ Database initialization error: {str(e)}")
+        st.session_state.db = None
 
 if 'user_id' not in st.session_state:
     st.session_state.user_id = None
@@ -78,6 +82,10 @@ if 'predictor' not in st.session_state:
 # Login/Register page
 def show_login_page():
     """Show login and registration page"""
+    if st.session_state.db is None:
+        st.error("❌ Database initialization failed. Please refresh the page or contact support.")
+        return
+    
     st.title("📈 S&P 500 Market Predictor")
     st.write("AI-powered predictions • Multi-player competition • Track your streak")
     
@@ -89,14 +97,17 @@ def show_login_page():
         login_password = st.text_input("Password", type="password", key="login_pass")
         
         if st.button("Login", use_container_width=True):
-            user_id = st.session_state.db.verify_user(login_username, login_password)
-            if user_id:
-                st.session_state.user_id = user_id
-                st.session_state.username = login_username
-                st.success("✅ Logged in successfully!")
-                st.rerun()
-            else:
-                st.error("❌ Invalid username or password")
+            try:
+                user_id = st.session_state.db.verify_user(login_username, login_password)
+                if user_id:
+                    st.session_state.user_id = user_id
+                    st.session_state.username = login_username
+                    st.success("✅ Logged in successfully!")
+                    st.rerun()
+                else:
+                    st.error("❌ Invalid username or password")
+            except Exception as e:
+                st.error(f"❌ Login error: {str(e)}")
     
     with col2:
         st.subheader("✨ Register")
@@ -106,23 +117,33 @@ def show_login_page():
         
         if st.button("Register", use_container_width=True):
             # Validate invite code if provided
-            if invite_code and not st.session_state.db.validate_invite_code(invite_code):
-                st.error("❌ Invalid or expired invite code")
-            elif not reg_username or not reg_password:
+            if invite_code:
+                try:
+                    if not st.session_state.db.validate_invite_code(invite_code):
+                        st.error("❌ Invalid or expired invite code")
+                        return
+                except Exception as e:
+                    st.error(f"❌ Invite code validation error: {str(e)}")
+                    return
+            
+            if not reg_username or not reg_password:
                 st.error("❌ Username and password required")
             elif len(reg_username) < 3:
                 st.error("❌ Username must be at least 3 characters")
             else:
-                user_id = st.session_state.db.create_user(reg_username, reg_password)
-                if user_id:
-                    if invite_code:
-                        st.session_state.db.use_invite_code(invite_code)
-                    st.session_state.user_id = user_id
-                    st.session_state.username = reg_username
-                    st.success("✅ Account created! Logging in...")
-                    st.rerun()
-                else:
-                    st.error("❌ Username already exists")
+                try:
+                    user_id = st.session_state.db.create_user(reg_username, reg_password)
+                    if user_id:
+                        if invite_code:
+                            st.session_state.db.use_invite_code(invite_code)
+                        st.session_state.user_id = user_id
+                        st.session_state.username = reg_username
+                        st.success("✅ Account created! Logging in...")
+                        st.rerun()
+                    else:
+                        st.error("❌ Username already exists")
+                except Exception as e:
+                    st.error(f"❌ Registration error: {str(e)}")
     
     st.divider()
     st.info("🎯 **How it works**: Make daily predictions of S&P 500 movement (UP/DOWN), track your accuracy, and compete on the leaderboard!")
