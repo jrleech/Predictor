@@ -564,6 +564,22 @@ def show_main_app():
                     st.metric("AI Predicted Change", change_str)
                 with col3:
                     st.metric("Direction", "📈 BULLISH" if ai_pred == "UP" else "📉 BEARISH")
+                
+                # Log AI prediction to database
+                try:
+                    ai_user_id = st.session_state.db.get_user_id("AI")
+                    # Check if AI already made a prediction for this date
+                    existing_ai_pred = st.session_state.db.get_predictions_for_date(market_date_str, ai_user_id)
+                    if not existing_ai_pred:
+                        st.session_state.db.add_prediction(
+                            user_id=ai_user_id,
+                            market_date=market_date_str,
+                            user_prediction=ai_pred,
+                            predicted_change=ai_change,
+                            notes="AI Model Prediction"
+                        )
+                except Exception as e:
+                    print(f"Error logging AI prediction: {e}")
             else:
                 st.warning("⚠️ AI model not ready. Please check back soon.")
             
