@@ -134,7 +134,7 @@ def auto_verify_predictions(db):
                         all_predictions = db.get_all_predictions()
                         
                         for pred in all_predictions:
-                            pred_id, user_id, market_date, user_pred, confidence, notes, actual, is_correct, created = pred
+                            pred_id, user_id, market_date, user_pred, predicted_change, notes, actual, is_correct, created = pred
                             
                             # Check if this prediction is for today and hasn't been verified yet
                             if market_date == today_str and actual is None:
@@ -154,7 +154,7 @@ def auto_verify_predictions(db):
 
 @st.cache_data(ttl=3600)
 def get_ai_prediction(market_date_str):
-    """Get AI prediction for a specific market date based on recent market trends"""
+    """Get AI prediction for a specific market date with predicted percentage change"""
     try:
         import random
         
@@ -185,9 +185,13 @@ def get_ai_prediction(market_date_str):
                         
                         if result:
                             prediction = "UP" if result['ensemble_prediction'] == 1 else "DOWN"
-                            confidence = int(result['ensemble_confidence'] * 100)
-                            print(f"[AI Prediction] ML Prediction: {prediction} ({confidence}%)")
-                            return prediction, confidence
+                            # Generate predicted change based on confidence (0.05% to 1.5%)
+                            confidence = result['ensemble_confidence']
+                            predicted_change = confidence * 1.5  # Scale to range
+                            if prediction == "DOWN":
+                                predicted_change = -predicted_change
+                            print(f"[AI Prediction] ML Prediction: {prediction} ({predicted_change:.2f}%)")
+                            return prediction, predicted_change
         except Exception as e:
             print(f"[AI Prediction] ML model failed, using fallback: {str(e)}")
         
@@ -205,19 +209,23 @@ def get_ai_prediction(market_date_str):
                 # Use momentum plus some randomness for variety
                 momentum_signal = "UP" if recent_close > ma_20 else "DOWN"
                 
-                # Add randomness to confidence (70-90%)
-                confidence = random.randint(70, 90)
+                # Generate predicted change (-0.5% to +0.8%)
+                predicted_change = random.uniform(0.1, 0.8)
+                if momentum_signal == "DOWN":
+                    predicted_change = -predicted_change
                 
-                print(f"[AI Prediction] Fallback Prediction: {momentum_signal} ({confidence}%)")
-                return momentum_signal, confidence
+                print(f"[AI Prediction] Fallback Prediction: {momentum_signal} ({predicted_change:.2f}%)")
+                return momentum_signal, predicted_change
         except Exception as e:
             print(f"[AI Prediction] Fallback also failed: {str(e)}")
         
         # Last resort: random prediction
         print("[AI Prediction] Using random prediction as last resort")
         prediction = random.choice(["UP", "DOWN"])
-        confidence = random.randint(50, 75)
-        return prediction, confidence
+        predicted_change = random.uniform(0.05, 0.5)
+        if prediction == "DOWN":
+            predicted_change = -predicted_change
+        return prediction, predicted_change
         
     except Exception as e:
         print(f"[AI Prediction] Critical error: {str(e)}")
@@ -453,13 +461,14 @@ def show_main_app():
         
         if existing_pred:
             st.warning("⚠️ You've already made a prediction for this market day!")
-            pred_id, user_id, market_date, pred, confidence, notes, actual, is_correct, created = existing_pred
+            pred_id, user_id, market_date, pred, predicted_change, notes, actual, is_correct, created = existing_pred
             
             col1, col2 = st.columns(2)
             with col1:
                 st.metric("Your Prediction", f"📊 {pred}")
             with col2:
-                st.metric("Your Confidence", f"{confidence}%")
+                change_str = f"+{predicted_change:.2f}%" if predicted_change >= 0 else f"{predicted_change:.2f}%"
+                st.metric("Predicted Change", change_str)
             
             if notes:
                 st.info(f"📝 Notes: {notes}")
@@ -480,7 +489,15 @@ def show_main_app():
                     )
                 
                 with col2:
-                    new_confidence = st.slider("Update confidence:", 1, 100, confidence, key="edit_conf_slider")
+                    new_predicted_change = st.slider(
+                        "Update predicted change (%):",
+                        -10.0,
+                        10.0,
+                        float(predicted_change),
+                        0.01,
+                        format="%.2f%%",
+                        key="edit_change_slider"
+                    )
                 
                 with col3:
                     new_notes = st.text_area("Update notes:", value=notes or "", max_chars=200, key="edit_notes")
@@ -490,7 +507,7 @@ def show_main_app():
                 with col1:
                     if st.button("✏️ Update Prediction", use_container_width=True):
                         try:
-                            st.session_state.db.update_prediction(pred_id, new_prediction, new_confidence, new_notes)
+                            st.session_state.db.update_prediction(pred_id, new_prediction, new_predicted_change, new_notes)
                             st.success("✅ Prediction updated!")
                             st.rerun()
                         except Exception as e:
@@ -528,14 +545,15 @@ def show_main_app():
             
             # Show AI prediction
             st.subheader("🤖 AI Model Prediction")
-            ai_pred, ai_conf = get_ai_prediction(market_date_str)
+            ai_pred, ai_change = get_ai_prediction(market_date_str)
             
-            if ai_pred and ai_conf:
+            if ai_pred and ai_change is not None:
                 col1, col2, col3 = st.columns(3)
                 with col1:
                     st.metric("AI Prediction", f"📊 {ai_pred}")
                 with col2:
-                    st.metric("AI Confidence", f"{ai_conf}%")
+                    change_str = f"+{ai_change:.2f}%" if ai_change >= 0 else f"{ai_change:.2f}%"
+                    st.metric("AI Predicted Change", change_str)
                 with col3:
                     st.metric("Direction", "📈 BULLISH" if ai_pred == "UP" else "📉 BEARISH")
             else:
@@ -554,7 +572,14 @@ def show_main_app():
                 )
             
             with col2:
-                confidence = st.slider("📊 Your confidence level:", 1, 100, 50)
+                predicted_change = st.slider(
+                    "📊 Predicted % change:",
+                    -10.0,
+                    10.0,
+                    0.0,
+                    0.01,
+                    format="%.2f%%"
+                )
             
             notes = st.text_area("📝 Optional notes:", max_chars=200)
             
@@ -564,7 +589,7 @@ def show_main_app():
                         user_id=st.session_state.user_id,
                         market_date=market_date_str,
                         user_prediction=prediction,
-                        confidence=confidence,
+                        predicted_change=predicted_change,
                         notes=notes
                     )
                     st.success(f"✅ Prediction saved!")
@@ -600,7 +625,7 @@ def show_main_app():
         else:
             pred_data = []
             for pred in all_preds:
-                pred_id, user_id, market_date, user_pred, confidence, notes, actual, is_correct, created = pred
+                pred_id, user_id, market_date, user_pred, predicted_change, notes, actual, is_correct, created = pred
                 
                 if actual is None:
                     status = "⏳ Pending"
@@ -612,10 +637,11 @@ def show_main_app():
                     status = "❌ Incorrect"
                     result = actual
                 
+                change_str = f"+{predicted_change:.2f}%" if predicted_change >= 0 else f"{predicted_change:.2f}%"
                 pred_data.append({
                     'Market Date': market_date,
                     'Your Prediction': user_pred,
-                    'Confidence': f"{confidence}%",
+                    'Predicted Change': change_str,
                     'Actual Result': result,
                     'Status': status,
                     'Notes': notes or "",
@@ -640,29 +666,33 @@ def show_main_app():
             # Create a more detailed view grouping by date
             predictions_by_date = {}
             for pred in all_predictions:
-                pred_id, user_id, market_date, user_pred, confidence, notes, actual, is_correct, created = pred
+                pred_id, user_id, market_date, user_pred, predicted_change, notes, actual, is_correct, created = pred
                 
                 if market_date not in predictions_by_date:
                     predictions_by_date[market_date] = []
                 
                 # Get username
-                conn = st.session_state.db.db_connection()
-                cursor = conn.cursor()
-                cursor.execute('SELECT username FROM users WHERE id = ?', (user_id,))
-                result = cursor.fetchone()
-                conn.close()
-                
-                username = result[0] if result else "Unknown"
+                conn = None
+                try:
+                    conn = st.session_state.db.db_connection()
+                    cursor = conn.cursor()
+                    cursor.execute('SELECT username FROM users WHERE id = ?', (user_id,))
+                    result = cursor.fetchone()
+                    username = result[0] if result else "Unknown"
+                finally:
+                    if conn:
+                        conn.close()
                 
                 if actual is None:
                     status = "⏳ Pending"
                 else:
                     status = "✅ CORRECT" if is_correct else "❌ WRONG"
                 
+                change_str = f"+{predicted_change:.2f}%" if predicted_change >= 0 else f"{predicted_change:.2f}%"
                 predictions_by_date[market_date].append({
                     'Player': username,
                     'Prediction': user_pred,
-                    'Confidence': f"{confidence}%",
+                    'Predicted Change': change_str,
                     'Actual Result': actual or "-",
                     'Status': status,
                 })
@@ -733,7 +763,7 @@ def show_main_app():
                 
                 updated_count = 0
                 for pred in today_preds:
-                    pred_id, user_id, market_date, user_pred, confidence, notes, actual, is_correct, created = pred
+                    pred_id, user_id, market_date, user_pred, predicted_change, notes, actual, is_correct, created = pred
                     
                     # Only update if not already updated
                     if actual is None:
@@ -760,7 +790,8 @@ def show_main_app():
                 with col1:
                     st.metric("AI Prediction", f"📊 {ai_pred}")
                 with col2:
-                    st.metric("AI Confidence", f"{ai_conf}%")
+                    change_str = f"+{ai_conf:.2f}%" if ai_conf >= 0 else f"{ai_conf:.2f}%"
+                    st.metric("AI Predicted Change", change_str)
                 with col3:
                     st.metric("Direction", "📈 BULLISH" if ai_pred == "UP" else "📉 BEARISH")
             else:
@@ -776,23 +807,27 @@ def show_main_app():
             
             today_data = []
             for pred in verified_preds:
-                pred_id, user_id, market_date, user_pred, confidence, notes, actual, is_correct, created = pred
+                pred_id, user_id, market_date, user_pred, predicted_change, notes, actual, is_correct, created = pred
                 
                 # Get username
-                conn = st.session_state.db.db_connection()
-                cursor = conn.cursor()
-                cursor.execute('SELECT username FROM users WHERE id = ?', (user_id,))
-                result = cursor.fetchone()
-                conn.close()
-                
-                username = result[0] if result else "Unknown"
+                conn = None
+                try:
+                    conn = st.session_state.db.db_connection()
+                    cursor = conn.cursor()
+                    cursor.execute('SELECT username FROM users WHERE id = ?', (user_id,))
+                    result = cursor.fetchone()
+                    username = result[0] if result else "Unknown"
+                finally:
+                    if conn:
+                        conn.close()
                 
                 status = "✅ CORRECT" if is_correct else "❌ WRONG"
                 
+                change_str = f"+{predicted_change:.2f}%" if predicted_change >= 0 else f"{predicted_change:.2f}%"
                 today_data.append({
                     'Player': username,
                     'Prediction': f"📊 {user_pred}",
-                    'Confidence': f"{confidence}%",
+                    'Predicted Change': change_str,
                     'Actual Result': actual,
                     'Status': status,
                 })
@@ -814,7 +849,8 @@ def show_main_app():
             with col1:
                 st.metric("AI Prediction", f"📊 {ai_pred}")
             with col2:
-                st.metric("AI Confidence", f"{ai_conf}%")
+                change_str = f"+{ai_conf:.2f}%" if ai_conf >= 0 else f"{ai_conf:.2f}%"
+                st.metric("AI Predicted Change", change_str)
             with col3:
                 st.metric("Direction", "📈 BULLISH" if ai_pred == "UP" else "📉 BEARISH")
         else:

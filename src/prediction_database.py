@@ -73,7 +73,7 @@ class PredictionDatabase:
                         user_id INTEGER NOT NULL,
                         market_date TEXT NOT NULL,
                         user_prediction TEXT NOT NULL,
-                        confidence INTEGER,
+                        predicted_change REAL,
                         notes TEXT,
                         actual_result TEXT,
                         is_correct INTEGER,
@@ -92,7 +92,7 @@ class PredictionDatabase:
                         user_id INTEGER NOT NULL,
                         market_date TEXT NOT NULL,
                         user_prediction TEXT NOT NULL,
-                        confidence INTEGER,
+                        predicted_change REAL,
                         notes TEXT,
                         actual_result TEXT,
                         is_correct INTEGER,
@@ -105,7 +105,7 @@ class PredictionDatabase:
                 if cursor.fetchone()[0] > 0:
                     cursor.execute('''
                         INSERT INTO user_predictions 
-                        (user_id, market_date, user_prediction, confidence, notes, actual_result, is_correct, created_at)
+                        (user_id, market_date, user_prediction, predicted_change, notes, actual_result, is_correct, created_at)
                         SELECT 1, market_date, user_prediction, confidence, notes, actual_result, is_correct, created_at
                         FROM user_predictions_old
                     ''')
@@ -124,6 +124,40 @@ class PredictionDatabase:
                     FOREIGN KEY (created_by_user_id) REFERENCES users(id)
                 )
             ''')
+            
+            # Check if confidence column exists and needs to be renamed to predicted_change
+            cursor.execute("PRAGMA table_info(user_predictions)")
+            pred_columns = [col[1] for col in cursor.fetchall()]
+            
+            if 'confidence' in pred_columns and 'predicted_change' not in pred_columns:
+                print("[PredictionDatabase] Migrating 'confidence' column to 'predicted_change'...")
+                try:
+                    cursor.execute("ALTER TABLE user_predictions RENAME COLUMN confidence TO predicted_change")
+                    print("[PredictionDatabase] Column migration complete")
+                except sqlite3.OperationalError:
+                    # Fallback for older SQLite versions
+                    print("[PredictionDatabase] SQLite version doesn't support RENAME COLUMN, using table recreation...")
+                    cursor.execute("ALTER TABLE user_predictions RENAME TO user_predictions_temp")
+                    cursor.execute('''
+                        CREATE TABLE user_predictions (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT,
+                            user_id INTEGER NOT NULL,
+                            market_date TEXT NOT NULL,
+                            user_prediction TEXT NOT NULL,
+                            predicted_change REAL,
+                            notes TEXT,
+                            actual_result TEXT,
+                            is_correct INTEGER,
+                            created_at TEXT NOT NULL,
+                            FOREIGN KEY (user_id) REFERENCES users(id)
+                        )
+                    ''')
+                    cursor.execute('''
+                        INSERT INTO user_predictions 
+                        SELECT id, user_id, market_date, user_prediction, confidence, notes, actual_result, is_correct, created_at
+                        FROM user_predictions_temp
+                    ''')
+                    cursor.execute("DROP TABLE user_predictions_temp")
             
             # Market results table to store daily UP/DOWN results
             cursor.execute('''
@@ -157,10 +191,10 @@ class PredictionDatabase:
     
     def create_user(self, username, password):
         """Create new user"""
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        
         try:
+            conn = sqlite3.connect(self.db_path)
+            cursor = conn.cursor()
+            
             password_hash = self.hash_password(password)
             created_at = datetime.now(ZoneInfo("America/Chicago")).strftime("%Y-%m-%d %H:%M:%S")
             
@@ -171,11 +205,12 @@ class PredictionDatabase:
             
             conn.commit()
             user_id = cursor.lastrowid
-            conn.close()
             return user_id
         except sqlite3.IntegrityError:
-            conn.close()
             return None
+        finally:
+            if conn:
+                conn.close()
     
     def verify_user(self, username, password):
         """Verify user credentials"""
@@ -249,8 +284,16 @@ class PredictionDatabase:
         conn.commit()
         conn.close()
     
-    def add_prediction(self, user_id, market_date, user_prediction, confidence=50, notes=""):
-        """Add a new user prediction"""
+    def add_prediction(self, user_id, market_date, user_prediction, predicted_change=0.0, notes=""):
+        """Add a new user prediction
+        
+        Args:
+            user_id: User ID
+            market_date: Market date (YYYY-MM-DD)
+            user_prediction: "UP" or "DOWN"
+            predicted_change: Predicted percentage change (e.g., 0.05 for +0.05%, -0.02 for -0.02%)
+            notes: Optional notes
+        """
         conn = sqlite3.connect(self.db_path)
         cursor = conn.cursor()
         
@@ -258,9 +301,9 @@ class PredictionDatabase:
         
         cursor.execute('''
             INSERT INTO user_predictions 
-            (user_id, market_date, user_prediction, confidence, notes, created_at)
+            (user_id, market_date, user_prediction, predicted_change, notes, created_at)
             VALUES (?, ?, ?, ?, ?, ?)
-        ''', (user_id, market_date, user_prediction.upper(), confidence, notes, created_at))
+        ''', (user_id, market_date, user_prediction.upper(), predicted_change, notes, created_at))
         
         conn.commit()
         pred_id = cursor.lastrowid
@@ -282,7 +325,7 @@ class PredictionDatabase:
         conn.commit()
         conn.close()
     
-    def update_prediction(self, prediction_id, user_prediction, confidence, notes=""):
+    def update_prediction(self, prediction_id, user_prediction, predicted_change, notes=""):
         """Update user prediction before market close"""
         try:
             conn = sqlite3.connect(self.db_path)
@@ -290,9 +333,9 @@ class PredictionDatabase:
             
             cursor.execute('''
                 UPDATE user_predictions
-                SET user_prediction = ?, confidence = ?, notes = ?
+                SET user_prediction = ?, predicted_change = ?, notes = ?
                 WHERE id = ?
-            ''', (user_prediction.upper(), confidence, notes, prediction_id))
+            ''', (user_prediction.upper(), predicted_change, notes, prediction_id))
             
             conn.commit()
             conn.close()
@@ -513,19 +556,23 @@ class PredictionDatabase:
     
     def set_admin(self, user_id, is_admin=True):
         """Set user as admin"""
+        conn = None
         try:
             conn = sqlite3.connect(self.db_path)
             cursor = conn.cursor()
             
             cursor.execute('UPDATE users SET is_admin = ? WHERE id = ?', (1 if is_admin else 0, user_id))
             conn.commit()
-            conn.close()
             print(f"[PredictionDatabase] User {user_id} admin status set to {is_admin}")
         except Exception as e:
             print(f"[PredictionDatabase] Error setting admin: {str(e)}")
+        finally:
+            if conn:
+                conn.close()
     
     def reset_user_password(self, user_id, new_password):
         """Reset a user's password (admin function)"""
+        conn = None
         try:
             conn = sqlite3.connect(self.db_path)
             cursor = conn.cursor()
@@ -533,11 +580,13 @@ class PredictionDatabase:
             password_hash = self.hash_password(new_password)
             cursor.execute('UPDATE users SET password_hash = ? WHERE id = ?', (password_hash, user_id))
             conn.commit()
-            conn.close()
             return True
         except Exception as e:
             print(f"[PredictionDatabase] Error resetting password: {str(e)}")
             return False
+        finally:
+            if conn:
+                conn.close()
     
     def reset_password_by_username(self, username, new_password):
         """Reset a user's password by username (public password reset)"""
@@ -598,6 +647,7 @@ class PredictionDatabase:
     
     def delete_user(self, user_id):
         """Delete a user and all their predictions (admin function)"""
+        conn = None
         try:
             conn = sqlite3.connect(self.db_path)
             cursor = conn.cursor()
@@ -612,11 +662,13 @@ class PredictionDatabase:
             cursor.execute('DELETE FROM users WHERE id = ?', (user_id,))
             
             conn.commit()
-            conn.close()
             return True
         except Exception as e:
             print(f"[PredictionDatabase] Error deleting user: {str(e)}")
             return False
+        finally:
+            if conn:
+                conn.close()
     
     def delete_prediction(self, prediction_id):
         """Delete a specific prediction"""
@@ -635,6 +687,7 @@ class PredictionDatabase:
     
     def get_user_predictions_admin(self, user_id):
         """Get all predictions for a user (admin view with IDs)"""
+        conn = None
         try:
             conn = sqlite3.connect(self.db_path)
             cursor = conn.cursor()
@@ -646,12 +699,14 @@ class PredictionDatabase:
                 ORDER BY market_date DESC
             ''', (user_id,))
             results = cursor.fetchall()
-            conn.close()
             
             return results
         except Exception as e:
             print(f"[PredictionDatabase] Error getting user predictions: {str(e)}")
             return []
+        finally:
+            if conn:
+                conn.close()
     
     def ensure_ai_user(self):
         """Ensure AI user exists in database, create if not"""
@@ -680,7 +735,7 @@ class PredictionDatabase:
         finally:
             conn.close()
     
-    def add_ai_prediction(self, market_date, prediction, confidence=75):
+    def add_ai_prediction(self, market_date, prediction, predicted_change=0.0):
         """Add AI prediction to database"""
         conn = sqlite3.connect(self.db_path)
         cursor = conn.cursor()
@@ -702,9 +757,9 @@ class PredictionDatabase:
             created_at = datetime.now(ZoneInfo("America/Chicago")).strftime("%Y-%m-%d %H:%M:%S")
             
             cursor.execute('''
-                INSERT INTO user_predictions (user_id, market_date, user_prediction, confidence, notes, created_at)
+                INSERT INTO user_predictions (user_id, market_date, user_prediction, predicted_change, notes, created_at)
                 VALUES (?, ?, ?, ?, ?, ?)
-            ''', (ai_user_id, market_date, prediction, confidence, 'AI Model Prediction', created_at))
+            ''', (ai_user_id, market_date, prediction, predicted_change, 'AI Model Prediction', created_at))
             
             conn.commit()
             return True
