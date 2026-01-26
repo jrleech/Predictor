@@ -152,7 +152,7 @@ def auto_verify_predictions(db):
             # Check again in 30 seconds
             time.sleep(30)
 
-@st.cache_data(ttl=3600)
+@st.cache_resource
 def get_ai_prediction(market_date_str):
     """Get AI prediction for a specific market date with predicted percentage change"""
     try:
@@ -284,17 +284,25 @@ if 'db' not in st.session_state:
         # Ensure AI user exists
         st.session_state.db.ensure_ai_user()
         print("[app.py] AI user ensured")
-        
-        # Start auto-verification thread
-        verification_thread = threading.Thread(target=auto_verify_predictions, args=(st.session_state.db,), daemon=True)
-        verification_thread.start()
-        print("[app.py] Auto-verification thread started")
     except Exception as e:
         st.error(f"❌ Database initialization error: {str(e)}")
         print(f"[app.py] Database init error: {str(e)}")
         import traceback
         traceback.print_exc()
         st.session_state.db = None
+
+if 'verification_thread_started' not in st.session_state:
+    if st.session_state.db is not None:
+        try:
+            verification_thread = threading.Thread(target=auto_verify_predictions, args=(st.session_state.db,), daemon=True)
+            verification_thread.start()
+            st.session_state.verification_thread_started = True
+            print("[app.py] Auto-verification thread started")
+        except Exception as e:
+            print(f"[app.py] Error starting verification thread: {e}")
+            st.session_state.verification_thread_started = False
+    else:
+        st.session_state.verification_thread_started = False
 
 if 'user_id' not in st.session_state:
     st.session_state.user_id = None
