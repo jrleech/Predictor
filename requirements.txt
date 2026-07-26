@@ -7,3 +7,6 @@ yfinance>=0.2.0
 joblib>=1.1.0
 matplotlib>=3.4.0
 seaborn>=0.11.0
+
+# Trading agent (see TRADING.md)
+pytest>=7.0.0

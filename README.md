@@ -2,6 +2,11 @@
 
 A machine learning application that predicts daily S&P 500 price movements (red/green days) using historical market data and advanced algorithms.
 
+> **Trading agent:** this repo also contains a laddered dip-buy / rally-sell
+> agent with a backtester, threshold optimizer, paper broker, and isolated
+> options sleeve. See **[TRADING.md](TRADING.md)** — read the assessment at the
+> top before funding anything.
+
 ## Overview
 
 This project implements an ensemble machine learning approach combining **Random Forest**, **Support Vector Machines (SVM)**, and **Neural Networks** to predict whether the S&P 500 index will have an "up day" (green) or "down day" (red).
