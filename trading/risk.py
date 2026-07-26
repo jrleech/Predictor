@@ -67,14 +67,74 @@ class SleeveState:
 class RiskManager:
     """Gatekeeper between the strategy and the broker."""
 
-    def __init__(self, limits=None):
+    def __init__(self, limits=None, state_file=None):
         self.limits = limits or RiskLimits()
         self.sleeves: Dict[str, SleeveState] = {}
         self.log: List[str] = []
+        self.state_file = state_file
+        if state_file:
+            self._load()
 
     def register_sleeve(self, name, starting_value):
-        self.sleeves[name] = SleeveState(name=name, starting_value=starting_value)
+        """Register a sleeve, or return the existing one untouched.
+
+        Deliberately idempotent. An earlier version reconstructed the state on
+        every call, which silently cleared a tripped breaker and reset the
+        high-water mark the moment anything re-registered -- defeating the
+        whole point of requiring a manual reset.
+        """
+        if name not in self.sleeves:
+            self.sleeves[name] = SleeveState(name=name, starting_value=starting_value)
+            self._save()
         return self.sleeves[name]
+
+    def _load(self):
+        """Restore persisted sleeve state.
+
+        Without this, every process invocation starts with a clean risk slate,
+        so a drawdown halt would last exactly as long as one CLI command --
+        which is to say, it would not be a halt at all.
+        """
+        import json
+        import os
+
+        if not os.path.exists(self.state_file):
+            return
+        try:
+            with open(self.state_file) as fh:
+                raw = json.load(fh)
+        except (OSError, json.JSONDecodeError) as exc:
+            # Fail closed: an unreadable risk file means unknown halt state.
+            raise RuntimeError(
+                f"Risk state at {self.state_file} is unreadable ({exc}). "
+                f"Inspect it before trading -- it may record an active halt."
+            )
+
+        for name, data in raw.get("sleeves", {}).items():
+            if data.get("current_day"):
+                data["current_day"] = date.fromisoformat(data["current_day"])
+            self.sleeves[name] = SleeveState(**data)
+        self.log = raw.get("log", [])
+
+    def _save(self):
+        if not self.state_file:
+            return
+        import json
+        import os
+        from dataclasses import asdict
+
+        os.makedirs(os.path.dirname(self.state_file), exist_ok=True)
+        payload = {"sleeves": {}, "log": self.log[-200:]}
+        for name, sleeve in self.sleeves.items():
+            data = asdict(sleeve)
+            if data["current_day"]:
+                data["current_day"] = data["current_day"].isoformat()
+            payload["sleeves"][name] = data
+
+        tmp = f"{self.state_file}.tmp"
+        with open(tmp, "w") as fh:
+            json.dump(payload, fh, indent=2)
+        os.replace(tmp, self.state_file)
 
     def start_day(self, name, current_value, today=None):
         """Roll the daily counters. Call once per session before trading."""
@@ -84,12 +144,16 @@ class RiskManager:
             sleeve.current_day = today
             sleeve.day_start_value = current_value
             sleeve.trades_today = 0
+            self._save()
         return sleeve
 
     def update(self, name, current_value):
         """Mark the sleeve to market and trip any breached circuit breaker."""
         sleeve = self.sleeves[name]
+        previous_hwm = sleeve.high_water_mark
         sleeve.high_water_mark = max(sleeve.high_water_mark, current_value)
+        if sleeve.high_water_mark != previous_hwm:
+            self._save()
 
         if current_value < self.limits.min_sleeve_value:
             self._halt(sleeve, f"value ${current_value:.2f} below floor "
@@ -115,6 +179,7 @@ class RiskManager:
             sleeve.halt_reason = reason
             msg = f"[HALT] {sleeve.name}: {reason}"
             self.log.append(msg)
+            self._save()
             print(msg)
 
     def check_order(self, name, notional, sleeve_value):
@@ -149,6 +214,7 @@ class RiskManager:
         sleeve = self.sleeves.get(name)
         if sleeve:
             sleeve.trades_today += 1
+            self._save()
 
     def reset_halt(self, name):
         """Manual re-arm. Deliberately not automatic.
@@ -161,6 +227,7 @@ class RiskManager:
             sleeve.halted = False
             sleeve.halt_reason = ""
             self.log.append(f"[RESET] {name} halt cleared manually")
+            self._save()
 
     def status(self):
         return {

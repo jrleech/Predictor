@@ -139,6 +139,104 @@ python run_agent.py status          # paper account and sleeve state
 
 ---
 
+## Live trading
+
+Live execution is split into **plan → execute → reconcile**. This package
+decides and records; the Claude session with the MCP tools connected performs
+the calls. Python here cannot call `place_order` any more than it can click a
+button in your browser, so the seam is explicit rather than hidden.
+
+That indirection is the useful part: a readable JSON artifact sits between
+"the algorithm decided" and "money moved," so you can inspect exactly what is
+about to happen, and you have a durable record of what did.
+
+### The cycle
+
+```bash
+# 1. ARM -- print instructions for capturing a live account snapshot
+python run_agent.py live --arm
+```
+
+Follow the printed steps in a session with `robinhood-trading` connected: call
+`get_account`, `get_positions`, `get_quote`, and write
+`state/account_snapshot.json`. The snapshot expires after **10 minutes** —
+sizing off a stale balance is unsafe, so it refuses rather than guesses.
+
+```bash
+# 2. PLAN -- reads the snapshot, applies risk, writes state/pending_plan.json
+python run_agent.py live --live --confirm
+```
+
+Both `--live` and `--confirm` are required, and **nothing is sent**. The plan
+lists the exact MCP calls. Read it before proceeding — that is what it's for.
+
+```bash
+# 3. EXECUTE -- in the Claude session: make each call in the plan,
+#    then write state/plan_results.json
+
+# 4. RECONCILE -- apply results to the journal
+python run_agent.py reconcile
+```
+
+Other commands:
+
+```bash
+python run_agent.py journal              # every order ever attempted
+python run_agent.py halt --reason "..."  # kill switch: blocks all live trading
+python run_agent.py halt --release       # release it
+python run_agent.py reconcile --abandon  # release a plan that was never sent
+```
+
+### What stops an unintended trade
+
+| Guard | Behavior |
+|---|---|
+| Three gates | `--live` **and** `--confirm` **and** a fresh snapshot |
+| Idempotency journal | Each `(date, symbol, side, rung)` fires at most once |
+| In-flight lock | Journal written *before* submission; a crash blocks the next run |
+| Kill switch | File checked every cycle; **fails closed** if unreadable |
+| Market hours | Blocked outside 09:30–16:00 ET and on weekends |
+| Bar staleness | Refuses to act on a bar older than 3 days |
+| Snapshot TTL | Sizing reads broker state, never local paper state |
+| Notional caps | `--max-order` ($100) and `--max-session` ($200) backstops |
+| Breaker escalation | A tripped risk breaker engages the kill switch |
+| Plan TTL | Plans expire after 15 minutes |
+
+The design bias throughout: a false "blocked" costs you a missed rung, a false
+"allowed" costs real money. Everything fails toward "no order sent."
+
+**Two bugs this caught during development**, both of which would have mattered:
+
+1. `register_sleeve()` rebuilt sleeve state on every call, so the live path —
+   which re-registers each cycle — silently cleared tripped circuit breakers
+   and reset the high-water mark. The breaker looked armed while being unable
+   to stay tripped.
+2. Risk state was memory-only. Since each CLI invocation is a new process, a
+   drawdown halt lasted exactly one command. Now persisted to
+   `state/risk_state.json`, and halts additionally escalate to the kill switch.
+
+Both have regression tests.
+
+### State files
+
+Everything lives in `state/`, which is gitignored — it holds real order
+history and account balances.
+
+| File | Purpose |
+|---|---|
+| `journal.json` | Every order attempted. The idempotency backbone. |
+| `risk_state.json` | Persisted breakers and high-water marks. |
+| `HALT` | Kill switch. Present = all live trading blocked. |
+| `pending_plan.json` | Plan awaiting execution. |
+| `account_snapshot.json` | Broker cash/shares/price, expires in 10 min. |
+
+If a run ever reports orders stuck in `submitting`, **check the Robinhood
+account directly** before doing anything else. That state means the agent does
+not know whether an order reached the broker, and it will refuse to trade
+until you resolve it.
+
+---
+
 ## How the strategy works
 
 Hold a core position, trade around it:

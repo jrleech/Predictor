@@ -414,6 +414,53 @@ class TestRiskManager:
         rm.reset_halt("eq")
         assert not rm.sleeves["eq"].halted
 
+    def test_reregistering_does_not_clear_a_halt(self):
+        """Regression: register_sleeve used to rebuild the state from scratch.
+
+        Because the live path re-registers on every cycle, that silently
+        cleared tripped breakers and reset the high-water mark -- the breaker
+        looked armed while being unable to stay tripped.
+        """
+        rm = RiskManager(RiskLimits(max_drawdown_pct=10))
+        rm.register_sleeve("eq", 500)
+        rm.update("eq", 500)
+        rm.update("eq", 400)
+        assert rm.sleeves["eq"].halted
+
+        rm.register_sleeve("eq", 500)  # the live path does this every cycle
+        assert rm.sleeves["eq"].halted
+        assert rm.sleeves["eq"].high_water_mark == 500
+        assert not rm.check_order("eq", 10, 400)[0]
+
+    def test_halt_survives_a_new_process(self, tmp_path):
+        """Regression: risk state was memory-only, so halts died with the CLI."""
+        state = str(tmp_path / "risk.json")
+        rm = RiskManager(RiskLimits(max_drawdown_pct=10), state_file=state)
+        rm.register_sleeve("eq", 500)
+        rm.update("eq", 500)
+        rm.update("eq", 400)
+        assert rm.sleeves["eq"].halted
+
+        reloaded = RiskManager(RiskLimits(max_drawdown_pct=10), state_file=state)
+        assert reloaded.sleeves["eq"].halted
+        allowed, reason = reloaded.check_order("eq", 10, 400)
+        assert not allowed and "halted" in reason
+
+    def test_persisted_reset_also_survives(self, tmp_path):
+        state = str(tmp_path / "risk.json")
+        rm = RiskManager(RiskLimits(max_drawdown_pct=10), state_file=state)
+        rm.register_sleeve("eq", 500)
+        rm.update("eq", 500)
+        rm.update("eq", 400)
+        rm.reset_halt("eq")
+        assert not RiskManager(RiskLimits(), state_file=state).sleeves["eq"].halted
+
+    def test_corrupt_risk_state_fails_closed(self, tmp_path):
+        state = tmp_path / "risk.json"
+        state.write_text("{ broken")
+        with pytest.raises(RuntimeError, match="unreadable"):
+            RiskManager(RiskLimits(), state_file=str(state))
+
     def test_unknown_sleeve_denied(self):
         allowed, reason = RiskManager().check_order("nope", 10, 500)
         assert not allowed and "unknown" in reason

@@ -67,6 +67,10 @@ Thumbs.db
 # Project specific
 models/
 data/
+# Live trading state: journal, kill switch, plans, account snapshots.
+# Never commit these -- the journal is the record of real orders, and a
+# snapshot contains account balances.
+state/
 *.db
 *.csv
 .streamlit/secrets.toml

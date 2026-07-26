@@ -13,15 +13,37 @@ requires wiring an MCP executor into RobinhoodMCPBroker yourself.
 
 import argparse
 import json
+import os
 import sys
 
 import pandas as pd
 
 from trading.backtest import run_backtest, trades_to_frame
 from trading.broker import OrderIntent, PaperBroker
+from trading.live import (
+    RISK_STATE,
+    LiveConfig,
+    LiveSession,
+    PreflightFailure,
+    TradingJournal,
+    engage_kill_switch,
+    kill_switch_engaged,
+)
 from trading.market_data import DataUnavailable, add_returns, load_daily_bars
 from trading.optimize import grid_search, sensitivity_table, walk_forward
 from trading.options import OptionsSleeve
+from trading.plan_bridge import (
+    RESULTS_PATH,
+    PlanError,
+    apply_results,
+    build_plan,
+    clear_plan,
+    read_account_snapshot,
+    read_plan,
+    render_instructions,
+    render_snapshot_instructions,
+    write_plan,
+)
 from trading.risk import RiskLimits, RiskManager
 from trading.strategy import LadderConfig, Rung, generate_orders
 
@@ -188,6 +210,181 @@ def cmd_check(args):
         print("\n  Dry run -- nothing was recorded. Add --paper to simulate fills.")
 
 
+def cmd_live(args):
+    """Build a live order plan. Sends nothing -- writes a plan for execution."""
+    if args.arm:
+        print(render_snapshot_instructions(args.symbol))
+        return
+
+    # Three independent gates, all required. Any missing flag means no trading.
+    if not (args.live and args.confirm):
+        print("\nRefusing to build a live plan: both --live and --confirm are")
+        print("required. Run with --arm first to capture an account snapshot.\n")
+        sys.exit(2)
+
+    bars = _load(args)
+    bar = bars.iloc[-1]
+
+    try:
+        snap = read_account_snapshot()
+    except PlanError as exc:
+        print(f"\nBLOCKED: {exc}\n")
+        sys.exit(1)
+
+    if snap.get("symbol", args.symbol) != args.symbol:
+        print(f"\nBLOCKED: snapshot is for {snap.get('symbol')}, "
+              f"but --symbol is {args.symbol}\n")
+        sys.exit(1)
+
+    price = snap["price"]
+    live_config = LiveConfig(
+        enabled=True,
+        symbol=args.symbol,
+        max_order_notional=args.max_order,
+        max_session_notional=args.max_session,
+        allow_closed_market=args.allow_closed_market,
+    )
+    # Risk state must persist across invocations -- each CLI run is a new
+    # process, and an in-memory halt would evaporate between them.
+    session = LiveSession(
+        live_config,
+        _config_from_args(args),
+        RiskManager(RiskLimits(), state_file=RISK_STATE),
+    )
+
+    try:
+        session.preflight(bars.index[-1])
+    except PreflightFailure as exc:
+        print(f"\nBLOCKED: {exc}\n")
+        sys.exit(1)
+
+    equity = snap["cash"] + snap["shares"] * price
+    print(f"\n{'=' * 68}")
+    print(f"LIVE PLANNING  {bars.index[-1].date()}  {args.symbol} @ ${price:.2f}")
+    print(f"{'=' * 68}")
+    print(f"  broker cash    ${snap['cash']:.2f}")
+    print(f"  broker shares  {snap['shares']:.4f}")
+    print(f"  equity         ${equity:.2f}")
+    print(f"  session move   {bar['close_return']:+.2f}%")
+    for note in session.notes:
+        print(f"  {note}")
+
+    intents, skipped = session.build_plan(
+        bar, snap["cash"], snap["shares"], price
+    )
+
+    for key, why in skipped:
+        print(f"\n  SKIPPED {key}\n          {why}")
+
+    if not intents:
+        print("\n  No orders to place.\n")
+        return
+
+    plan = build_plan(intents, args.symbol, price, equity, notes=session.notes)
+    write_plan(plan)
+    print()
+    print(render_instructions(plan))
+
+
+def cmd_reconcile(args):
+    """Apply MCP execution results, or abandon a plan that was never sent."""
+    journal = TradingJournal()
+
+    if args.abandon:
+        stranded = journal.open_submissions()
+        for entry in stranded:
+            journal.update(
+                entry.key, status="rejected", note="abandoned by operator"
+            )
+        clear_plan()
+        print(f"\nAbandoned {len(stranded)} in-flight order(s). "
+              f"Verify none of them actually reached the broker.\n")
+        return
+
+    if not os.path.exists(args.results):
+        print(f"\nNo results file at {args.results}.")
+        print("Execute the plan's MCP calls and write the results there, or")
+        print("run with --abandon if nothing was sent.\n")
+        sys.exit(1)
+
+    try:
+        with open(args.results) as fh:
+            results = json.load(fh)
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f"\nCould not read results: {exc}\n")
+        sys.exit(1)
+
+    if not isinstance(results, list):
+        print("\nResults file must be a JSON list of result objects.\n")
+        sys.exit(1)
+
+    applied, problems = apply_results(results, journal=journal)
+    print(f"\nReconciled {len(applied)} order(s).")
+    for key in applied:
+        entry = journal.entries[key]
+        detail = ""
+        if entry.filled_price:
+            detail = f" @ ${entry.filled_price:.2f} x {entry.filled_shares:.4f}"
+        print(f"  {entry.status.upper():10} {entry.side.upper():4} "
+              f"${entry.notional:7.2f}{detail}")
+
+    if problems:
+        print(f"\n{len(problems)} PROBLEM(S) -- these need your attention:")
+        for p in problems:
+            print(f"  - {p}")
+        sys.exit(1)
+
+    os.unlink(args.results)
+    print()
+
+
+def cmd_halt(args):
+    """Engage or release the kill switch."""
+    if args.release:
+        engaged, reason = kill_switch_engaged()
+        if not engaged:
+            print("\nKill switch is not engaged.\n")
+            return
+        from trading.live import KILL_SWITCH
+        os.unlink(KILL_SWITCH)
+        print(f"\nKill switch released (was: {reason}).\n")
+        return
+
+    path = engage_kill_switch(args.reason or "engaged manually")
+    print(f"\nKill switch engaged at {path}.")
+    print("All live trading is blocked until released with --release.\n")
+
+
+def cmd_journal(args):
+    """Show the live trading journal."""
+    journal = TradingJournal()
+    entries = sorted(journal.entries.values(), key=lambda e: e.created_at)
+    if args.date:
+        entries = [e for e in entries if e.date == args.date]
+
+    if not entries:
+        print("\nNo journal entries.\n")
+        return
+
+    print(f"\n{'=' * 68}")
+    print(f"TRADING JOURNAL ({len(entries)} entries)")
+    print(f"{'=' * 68}")
+    for e in entries:
+        detail = ""
+        if e.filled_price:
+            detail = f" @ ${e.filled_price:.2f} x {e.filled_shares:.4f}"
+        print(f"  {e.date}  {e.status.upper():11} {e.side.upper():4} "
+              f"${e.notional:7.2f} rung {e.rung}%{detail}")
+        if e.note:
+            print(f"             {e.note}")
+
+    stranded = journal.open_submissions()
+    if stranded:
+        print(f"\n  WARNING: {len(stranded)} order(s) stuck in 'submitting'.")
+        print("  Live trading is blocked until these are reconciled.")
+    print()
+
+
 def cmd_status(args):
     broker = PaperBroker(starting_cash=args.cash)
     sleeve = OptionsSleeve(capital=args.options_capital)
@@ -248,6 +445,34 @@ def build_parser():
 
     s = sub.add_parser("status", help="show account and sleeve state")
     s.set_defaults(func=cmd_status)
+
+    live = sub.add_parser("live", help="build a live order plan (sends nothing)")
+    live.add_argument("--arm", action="store_true",
+                      help="print instructions for capturing an account snapshot")
+    live.add_argument("--live", action="store_true", help="required gate 1")
+    live.add_argument("--confirm", action="store_true", help="required gate 2")
+    live.add_argument("--max-order", type=float, default=100.0,
+                      help="hard cap on a single order, in dollars")
+    live.add_argument("--max-session", type=float, default=200.0,
+                      help="hard cap on total dollars planned per session")
+    live.add_argument("--allow-closed-market", action="store_true",
+                      help="permit planning outside regular hours")
+    live.set_defaults(func=cmd_live)
+
+    rec = sub.add_parser("reconcile", help="apply MCP execution results")
+    rec.add_argument("--results", default=RESULTS_PATH)
+    rec.add_argument("--abandon", action="store_true",
+                     help="release in-flight entries for a plan never sent")
+    rec.set_defaults(func=cmd_reconcile)
+
+    halt = sub.add_parser("halt", help="engage or release the kill switch")
+    halt.add_argument("--reason", help="why trading is being halted")
+    halt.add_argument("--release", action="store_true")
+    halt.set_defaults(func=cmd_halt)
+
+    jrn = sub.add_parser("journal", help="show the live trading journal")
+    jrn.add_argument("--date", help="filter to YYYY-MM-DD")
+    jrn.set_defaults(func=cmd_journal)
     return p
 
 
